@@ -39,7 +39,6 @@ export const api = new Hono<{
           return (
             (path === '/api/auth/challenge' && url.protocol === 'https:') ||
             url.hostname === env.HOST ||
-            url.hostname === 'accounts.tempo.xyz' ||
             url.hostname === 'wallet.tempo.xyz' ||
             (env.HOST.endsWith('.localhost') && url.hostname.endsWith('.localhost'))
           )
