@@ -45,7 +45,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/check.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/check.yml
 
   # The build reads the production Slack app ID, a GitHub environment variable,
   # which only a job in that environment can see. It is public: tip.bot serves
@@ -150,11 +150,11 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-pnpm
 
       - name: Setup Slack config token
         id: slack_token
-        uses: ./.github/actions/setup-slack-config-token # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-slack-config-token
         with:
           slack-config-refresh-token: ${{ secrets.SLACK_CONFIG_REFRESH_TOKEN }}
           slack-config-access-token: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}

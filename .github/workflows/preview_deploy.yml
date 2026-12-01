@@ -117,7 +117,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-pnpm
 
       # The pull request's run wrote the artifact, so it may hold any file. It
       # stays outside the workspace, where it replaces no file of main.
@@ -136,7 +136,7 @@ jobs:
 
       - name: Setup Slack config token
         id: slack_token
-        uses: ./.github/actions/setup-slack-config-token # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-slack-config-token
         with:
           slack-config-refresh-token: ${{ secrets.SLACK_CONFIG_REFRESH_TOKEN }}
           slack-config-access-token: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
