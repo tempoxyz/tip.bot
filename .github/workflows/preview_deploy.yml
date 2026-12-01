@@ -67,7 +67,7 @@ jobs:
       should_deploy: ${{ steps.pr.outputs.should_deploy }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
 
       # A run that built no preview has nothing to deploy: its push was a
       # draft's, its branch predates the Preview Build job, or the artifact has
@@ -107,7 +107,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@35019557465e3c38ee3468be171771fd73577584 # 2026-10-20T06-22-38Z-35019557
+        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
 
       # Main's latest commit, never the pull request's: every script, action
       # and dependency of this job is main's.
@@ -399,7 +399,7 @@ jobs:
       # request code. The seed gets a D1-only token of its own.
       - name: Fetch a Cloudflare token
         id: cloudflare
-        uses: tempoxyz/gh-actions/actions/cloudflare-sts@1a535d662a51f211d750307541069cb849535414 # 2026-11-19T07-33-38Z-1a535d66
+        uses: tempoxyz/gh-actions/actions/cloudflare-sts@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
         with:
           account: prd
           policy: preview-deploy
@@ -532,7 +532,7 @@ jobs:
       - name: Fetch a Cloudflare D1 token
         id: cloudflare_d1
         if: vars.PREVIEW_SEED_SLACK_TEAM_ID != ''
-        uses: tempoxyz/gh-actions/actions/cloudflare-sts@1a535d662a51f211d750307541069cb849535414 # 2026-11-19T07-33-38Z-1a535d66
+        uses: tempoxyz/gh-actions/actions/cloudflare-sts@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
         with:
           account: prd
           policy: preview-seed
