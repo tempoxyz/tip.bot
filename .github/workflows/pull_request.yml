@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/check.yml # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+    uses: $/.github/workflows/check.yml
 
   # Builds the pull request's preview with no secrets and no Cloudflare token,
   # and uploads it as the `preview` artifact. When this workflow succeeds,
@@ -55,7 +55,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] This action runs from the checked-out pull request head.
 
       # The build puts the Slack app ID in a meta tag. preview_deploy.yml creates
       # the app on the first preview, so the first build has none, and the next

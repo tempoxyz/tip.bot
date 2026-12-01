@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-pnpm
 
       - name: Audit dependencies
         run: pnpm audit
@@ -83,7 +83,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-pnpm
 
       - name: Test unit
         run: pnpm test --project unit --run
@@ -105,7 +105,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-pnpm
 
       - name: Cache Tempo Docker image
         id: docker-cache
@@ -153,10 +153,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-pnpm
 
       - name: Setup Playwright
-        uses: ./.github/actions/setup-playwright # zizmor: ignore[self-repository] actionlint does not support $/ references yet.
+        uses: $/.github/actions/setup-playwright
 
       - name: Build native dependencies
         run: |
