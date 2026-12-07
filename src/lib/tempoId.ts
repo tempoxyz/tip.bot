@@ -3,10 +3,11 @@ import { DurableObject, Sessions as Sessions_ } from 'accounts/cloudflare'
 import { backend } from 'accounts/plugins'
 import type { Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
-import { AbiFunction, Address, Base64, PublicKey, Secp256k1 } from 'ox'
+import { AbiFunction, Address, PublicKey, Secp256k1 } from 'ox'
 import { z } from 'zod'
 import * as AccessKey from '#/lib/accessKey.ts'
 import * as Tempo from '#/lib/tempo.ts'
+import * as DB from '#db/client.ts'
 
 // Holds each Tempo ID session in its own Durable Object, so concurrent requests of a session share
 // one refresh, and the refresh token and access key never reach the browser.
@@ -24,7 +25,6 @@ const cookieOptions = {
 } as const
 
 const sessionCookie = 'tempo_id'
-const intentCookie = 'tempo_id_intent'
 
 // What the callback does once Tempo ID returns, set at the start of each sign-in.
 const intentSchema = z.discriminatedUnion('kind', [
@@ -99,13 +99,17 @@ export async function start<env extends { Bindings: Env }>(
     ...(input.funding ? { funding: input.funding } : {}),
     redirectUri: new URL('/api/auth/callback', c.req.url).toString(),
   })
+  await DB.create(c.env.DB)
+    .insertInto('tempo_id_intent')
+    .values({
+      created_at: new Date().toISOString(),
+      // Tempo ID keeps a sign-in for 10 minutes, or 20 with funding.
+      expires_at: new Date(Date.now() + 20 * 60 * 1000).toISOString(), // 20 minutes
+      intent: JSON.stringify(input.intent),
+      session_id: started.id,
+    })
+    .execute()
   setCookie(c, sessionCookie, started.id, cookieOptions)
-  setCookie(
-    c,
-    intentCookie,
-    Base64.fromString(JSON.stringify(input.intent), { url: true }),
-    cookieOptions,
-  )
   return started.url
 }
 
@@ -115,9 +119,16 @@ export async function start<env extends { Bindings: Env }>(
  */
 export async function complete<env extends { Bindings: Env }>(c: Context<env>) {
   const id = getCookie(c, sessionCookie, 'host')
-  const intent = readIntent(getCookie(c, intentCookie, 'host'))
-  deleteCookie(c, intentCookie, cookieOptions)
-  if (!id || !intent) return undefined
+  if (!id) return undefined
+  // Deleting the row makes the intent single-use, so a callback that arrives twice runs it once.
+  const row = await DB.create(c.env.DB)
+    .deleteFrom('tempo_id_intent')
+    .where('session_id', '=', id)
+    .where('expires_at', '>', new Date().toISOString())
+    .returning('intent')
+    .executeTakeFirst()
+  const intent = readIntent(row?.intent)
+  if (!intent) return undefined
   const session = await create(c.env).backend.complete({ id, url: c.req.url })
   return { intent, session }
 }
@@ -182,7 +193,7 @@ export async function getAddress(env: Env, request: Request) {
 function readIntent(value: string | undefined) {
   if (!value) return undefined
   try {
-    return intentSchema.parse(JSON.parse(Base64.toString(value)))
+    return intentSchema.parse(JSON.parse(value))
   } catch {
     return undefined
   }

@@ -89,9 +89,16 @@ for (const kind of ['onetime_payment', 'reusable_access_key'] as const)
       providerId: workspace.provider_id,
       recipientProviderUserId: recipient.provider_user_id,
       senderProviderUserId: sender.provider_user_id,
+      // A group tip names its unconnected members, which makes the token longer than a cookie holds.
+      skippedRecipients: Array.from({ length: 20 }, (_, index) => ({
+        reason: 'not_connected' as const,
+        recipientProviderLabel: `member${index}`,
+        recipientProviderUserId: `U${crypto.randomUUID()}`,
+      })),
       tokenAddress: Tempo.addressLookup.pathUsd,
       workspaceId: workspace.id,
     })
+    expect(token.length).toBeGreaterThan(4096)
 
     await page.goto(app.url(`/api/confirm/${token}/start`))
     await expect(

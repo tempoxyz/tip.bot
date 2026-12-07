@@ -171,6 +171,13 @@ export const receipt_boost_thread = z.object({
   workspace_id: z.string(),
 })
 
+export const tempo_id_intent = z.object({
+  created_at: z.string(),
+  expires_at: z.string(),
+  intent: z.string(),
+  session_id: z.string(),
+})
+
 export const tip = z.object({
   access_key_id: z.string().nullable(),
   amount: z.number(),
@@ -353,6 +360,7 @@ export const db = {
   reaction_tip_config: reaction_tip_config,
   reaction_tip_thread: reaction_tip_thread,
   receipt_boost_thread: receipt_boost_thread,
+  tempo_id_intent: tempo_id_intent,
   tip: tip,
   tip_airdrop: tip_airdrop,
   tip_airdrop_claim: tip_airdrop_claim,
