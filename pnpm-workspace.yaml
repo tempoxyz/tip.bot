@@ -21,9 +21,9 @@ allowBuilds:
 blockExoticSubdeps: true
 catalog:
   # Vite+ dependency aliases.
-  vite: npm:@voidzero-dev/vite-plus-core@1.3.0
-  vite-plus: 1.3.0
-  vitest: 5.0.5
+  vite: npm:@voidzero-dev/vite-plus-core@1.5.1
+  vite-plus: 1.5.1
+  vitest: 5.1.0
 dangerouslyAllowAllBuilds: false
 enableGlobalVirtualStore: true
 linkWorkspacePackages: false
@@ -45,7 +45,6 @@ minimumReleaseAgeExclude:
   - nanoid@5.1.16
   - postcss@8.5.23
   - brace-expansion@5.0.12
-  - tar@7.5.21
 minimumReleaseAgeStrict: true
 overrides:
   '@modelcontextprotocol/sdk': 1.32.1
@@ -76,6 +75,8 @@ overrides:
   node-releases: 2.0.55
   body-parser: 2.4.0
   brace-expansion: 5.0.12
+  # @modelcontextprotocol/sdk and execa pin cross-spawn ^7.0.x; GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f need 7.1.1.
+  cross-spawn: 7.1.2
   esbuild: 0.28.1
   fast-uri: 3.1.9
   follow-redirects: 1.16.2
@@ -91,18 +92,20 @@ overrides:
   shell-quote: 1.11.0
   # Miniflare pins an older sharp; keep the patched release until it upgrades.
   sharp: 0.35.5
-  tar: 7.5.21
+  # prool declares tar 7 but never imports it; tar 8 fixes the 7.x advisories.
+  tar: 8.1.3
   tmp: 0.2.7
   # remark-mdx-frontmatter still requires toml ^3.0.0; advisories need 5.0.1.
   'remark-mdx-frontmatter>toml': 5.0.1
   # archiver 7 (testcontainers, dev only) still pins glob ^10 and readdir-glob's minimatch ^5;
-  # GHSA-3g3m-2fjr-6pw4 needs glob 14.0.2 and GHSA-g3hv-75wg-m249 minimatch 11.0.1. Both keep the APIs archiver uses (glob.sync, Minimatch).
-  'archiver-utils>glob': 14.0.2
-  'readdir-glob>minimatch': 11.0.3
+  # GHSA-3g3m-2fjr-6pw4, GHSA-c6wh-w8c3-cv3g, and GHSA-qxr8-q827-836c need glob 14.0.6; GHSA-g3hv-75wg-m249,
+  # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, and GHSA-hqmv-qgp3-jx75 need minimatch 11.0.8. Both keep the APIs archiver uses (glob.sync, Minimatch).
+  'archiver-utils>glob': 14.0.7
+  'readdir-glob>minimatch': 11.0.10
   undici: 7.30.1
   uuid: 11.1.1
   vite: 'catalog:'
-  vite-plus: 1.3.0
+  vite-plus: 1.5.1
   vitest: 'catalog:'
   # Miniflare and viem pin an affected ws release. Remove this override
   # when they require a patched version (GHSA-37g9-w4hg-h9qr).
@@ -117,7 +120,7 @@ packageExtensions:
       '@svgr/plugin-jsx': 8.1.0
   '@voidzero-dev/vite-plus-core@*':
     dependencies:
-      vite-plus: 1.3.0
+      vite-plus: 1.5.1
   local-pkg@*:
     dependencies:
       '@svgr/core': 8.1.0
