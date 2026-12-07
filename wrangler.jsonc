@@ -61,9 +61,10 @@
       "new_classes": ["NonceStorage"],
     },
     {
-      // Tempo ID sessions replace the sign-in nonces of the earlier wallet sign-in.
+      // Tempo ID sessions replace the sign-in nonces of the earlier wallet sign-in. NonceStorage
+      // stays as an empty export: production's Deploy Broker cannot delete a class without a
+      // policy change (scripts/broker-build.ts).
       "tag": "tempo_id_sessions_v1",
-      "deleted_classes": ["NonceStorage"],
       "new_sqlite_classes": ["TempoIdSessions"],
     },
   ],

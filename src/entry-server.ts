@@ -1,4 +1,5 @@
 import serverEntry from '@tanstack/react-start/server-entry'
+import { DurableObject } from 'cloudflare:workers'
 import { api } from '#/api.ts'
 import { closeExpired } from '#/crons/close.ts'
 import { rpc } from '#/lib/rpc.ts'
@@ -77,3 +78,6 @@ declare module '@tanstack/react-router' {
 
 export { TipbotChatStateDO } from '#/objects/chatState.ts'
 export class TempoIdSessions extends TempoId.Sessions {}
+// Unused since Tempo ID replaced the wallet sign-in. Production's Deploy Broker checks the classes
+// the live Worker exports and cannot delete one without a policy change, so it stays exported.
+export class NonceStorage extends DurableObject {}

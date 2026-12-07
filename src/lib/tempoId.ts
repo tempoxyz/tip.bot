@@ -173,7 +173,9 @@ export async function getAddress(env: Env, request: Request) {
   if (session?.method !== 'tempo-id') return undefined
   if (session.accessKey) return Address.checksum(session.accessKey.account)
   // A sign-in without an access key reads no account, so the session's access token reads it.
-  const account = await accounts.account.get({ accessToken: session.accessToken })
+  const account = await accounts.account
+    .get({ accessToken: session.accessToken })
+    .catch(() => undefined)
   return account ? Address.checksum(account.address) : undefined
 }
 
