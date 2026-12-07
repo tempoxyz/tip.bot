@@ -99,6 +99,26 @@
           "migrations_dir": "db/migrations",
         },
       ],
+      // Preview Workers alone get Tempo ID sessions until the deploy policy allows the class in
+      // production. Migrations override per environment, so this repeats the top-level ones.
+      "migrations": [
+        {
+          "tag": "chat_state_v1",
+          "new_sqlite_classes": ["ChatStateDO"],
+        },
+        {
+          "tag": "tipbot_chat_state_v2",
+          "renamed_classes": [{ "from": "ChatStateDO", "to": "TipbotChatStateDO" }],
+        },
+        {
+          "tag": "auth_nonce_v1",
+          "new_classes": ["NonceStorage"],
+        },
+        {
+          "tag": "tempo_id_sessions_v1",
+          "new_sqlite_classes": ["TempoIdSessions"],
+        },
+      ],
       "durable_objects": {
         "bindings": [
           {
@@ -108,6 +128,10 @@
           {
             "name": "AUTH_NONCE",
             "class_name": "NonceStorage",
+          },
+          {
+            "name": "TEMPO_ID_SESSIONS",
+            "class_name": "TempoIdSessions",
           },
         ],
       },
@@ -161,6 +185,8 @@
       "vars": {
         "HOST": "__PREVIEW_APEX__.tip.bot",
         "SLACK_API_URL": "https://slack.com/api",
+        "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
+        "TEMPO_ID_URL": "https://id.tempo.xyz",
         "TWITTER_API_URL": "https://api.twitter.com",
         "TWITTER_BOT_HANDLE": "__PREVIEW_TWITTER_BOT_HANDLE__",
       },
