@@ -16,9 +16,11 @@ env:
 jobs:
   check:
     name: Check
+    # check.yml's E2E job pulls the id-dev image from GHCR.
     permissions:
       contents: read
       id-token: write
+      packages: read
     uses: $/.github/workflows/check.yml
 
   # Builds the pull request's preview with no secrets and no Cloudflare token,
