@@ -15,6 +15,11 @@ pnpm test:e2e
 
 If a test fails, run it in isolation and gradually expand out to more tests as you gain confidence.
 
+- `pnpm test` runs `unit` and `workers` projects (`--project unit` to skip Docker)
+- Workers tests need Docker: they start a Tempo node from `ghcr.io/tempoxyz/tempo` with testcontainers. Use CI's pinned image (`VITE_TEMPO_IMAGE` in `.github/workflows/check.yml`; defaults to `latest`):
+  `VITE_TEMPO_IMAGE=$(sed -nE 's/^ *VITE_TEMPO_IMAGE: *([^ #]+).*/\1/p' .github/workflows/check.yml) pnpm test --run`
+- Amp orbs: `.agents/setup` installs everything (deps, Node 24, Docker daemon, pinned Tempo image, Playwright Chromium, `sqlite3`); edit it when prerequisites change
+
 ## Database
 
 - Run `pnpm db:codegen` after changing migrations.

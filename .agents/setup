@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb to install, build, and run every test suite (unit, Workers, E2E).
+# Runs once per fresh orb and again on top of stale snapshots, so every step is idempotent.
+# https://ampcode.com/docs/orbs/customizing
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="$HOME/.local/bin:$PATH"
+
+step() {
+  local name=$1
+  shift
+  local start=$SECONDS
+  echo "==> ${name}"
+  "$@"
+  echo "<== ${name} ($((SECONDS - start))s)"
+}
+
+# src/lib/migrations.test.ts shells out to the sqlite3 CLI (preinstalled on GitHub runners).
+install_apt_packages() {
+  if ! command -v sqlite3 >/dev/null; then
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq sqlite3
+  fi
+  sqlite3 --version
+}
+
+# Workers tests start the Tempo node with testcontainers, which talks to /var/run/docker.sock as
+# the orb user. Systemd owns the daemon, so it keeps running in orbs restored from the snapshot.
+setup_docker() {
+  local dropin=/etc/systemd/system/docker.socket.d/amp-orb.conf
+  if [ ! -f "$dropin" ]; then
+    sudo mkdir -p "$(dirname "$dropin")"
+    printf '[Socket]\nSocketMode=0666\n' | sudo tee "$dropin" >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl restart docker.socket
+  fi
+  sudo systemctl enable --now docker.socket docker
+  docker info --format 'docker {{.ServerVersion}}'
+}
+
+# Same known-good image CI uses (VITE_TEMPO_IMAGE in .github/workflows/check.yml).
+pull_tempo_image() {
+  local pin image
+  pin=$(sed -nE 's/^ *VITE_TEMPO_IMAGE: *([^ #]+).*/\1/p' .github/workflows/check.yml | head -n1)
+  image="ghcr.io/tempoxyz/tempo:${pin:-latest}"
+  if [[ "$pin" == sha256:* ]]; then image="ghcr.io/tempoxyz/tempo@${pin}"; fi
+  if docker image inspect "$image" >/dev/null 2>&1; then
+    echo "already present: $image"
+  else
+    docker pull --quiet "$image"
+  fi
+}
+
+# The orb image ships a newer Node than devEngines allows. pnpm runs scripts on the devEngines
+# Node, but builds native addons (better-sqlite3) with the `node` on PATH, so make that Node 24 too.
+# ~/.local/bin is already on the orb's PATH ahead of /usr/local/bin.
+setup_node() {
+  local pnpm_bin=$HOME/.local/share/pnpm/bin
+  if [[ "$("$pnpm_bin/node" -v 2>/dev/null)" != v24.* ]]; then
+    PATH="$pnpm_bin:$PATH" pnpm runtime set node 24 -g
+  fi
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$pnpm_bin/node" "$HOME/.local/bin/node"
+  node -v
+}
+
+install_deps() {
+  # `prepare` also runs `vp config` and `pnpm gen:types`, which creates .env from .env.example.
+  pnpm install --frozen-lockfile
+  pnpm db:migrate
+}
+
+install_playwright() {
+  # --with-deps runs apt-get, so only use it the first time.
+  if ls "$HOME"/.cache/ms-playwright/chromium-* >/dev/null 2>&1; then
+    pnpm exec playwright install chromium
+  else
+    pnpm exec playwright install --with-deps chromium
+  fi
+}
+
+step 'apt packages' install_apt_packages
+step docker setup_docker
+
+# Image pull is independent of the dependency install, so overlap them.
+pull_log=$(mktemp)
+(step 'tempo image' pull_tempo_image) >"$pull_log" 2>&1 &
+pull_pid=$!
+
+step node setup_node
+step 'pnpm install' install_deps
+step playwright install_playwright
+
+pull_status=0
+wait "$pull_pid" || pull_status=$?
+cat "$pull_log"
+rm -f "$pull_log"
+exit "$pull_status"
