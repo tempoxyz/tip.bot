@@ -90,7 +90,7 @@
   "vars": {
     "HOST": "tipbot.localhost",
     "SLACK_API_URL": "https://slack.com/api",
-    "TEMPO_ID_CLIENT_ID": "tipbot",
+    "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
     "TEMPO_ID_URL": "https://id.tempo.xyz",
     "TWITTER_API_URL": "https://api.twitter.com",
     "TWITTER_BOT_HANDLE": "tipbotgg",
@@ -172,7 +172,7 @@
       "vars": {
         "HOST": "__PREVIEW_APEX__.tip.bot",
         "SLACK_API_URL": "https://slack.com/api",
-        "TEMPO_ID_CLIENT_ID": "tipbot",
+        "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
         "TEMPO_ID_URL": "https://id.tempo.xyz",
         "TWITTER_API_URL": "https://api.twitter.com",
         "TWITTER_BOT_HANDLE": "__PREVIEW_TWITTER_BOT_HANDLE__",
@@ -262,7 +262,7 @@
       "vars": {
         "HOST": "tip.bot",
         "SLACK_API_URL": "https://slack.com/api",
-        "TEMPO_ID_CLIENT_ID": "tipbot",
+        "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
         "TEMPO_ID_URL": "https://id.tempo.xyz",
         "TWITTER_API_URL": "https://api.twitter.com",
         "TWITTER_BOT_HANDLE": "tipbotgg",
