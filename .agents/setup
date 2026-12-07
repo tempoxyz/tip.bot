@@ -62,6 +62,8 @@ setup_node() {
   fi
   mkdir -p "$HOME/.local/bin"
   ln -sfn "$pnpm_bin/node" "$HOME/.local/bin/node"
+  # A dangling link would silently fall back to the orb's Node.
+  [[ "$(node -v)" == v24.* ]] || { echo "expected Node 24 on PATH, got $(node -v)" >&2; return 1; }
   node -v
 }
 
