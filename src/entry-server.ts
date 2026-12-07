@@ -1,4 +1,5 @@
 import serverEntry from '@tanstack/react-start/server-entry'
+import { DurableObject } from 'cloudflare:workers'
 import { Kv as AccountsKv } from 'accounts/server'
 import { api } from '#/api.ts'
 import { closeExpired } from '#/crons/close.ts'
@@ -77,3 +78,5 @@ declare module '@tanstack/react-router' {
 
 export { TipbotChatStateDO } from '#/objects/chatState.ts'
 export class NonceStorage extends AccountsKv.NonceStorage {}
+// Holds Tempo ID sessions once the Tempo ID sign-in lands (#121). Until then nothing uses it.
+export class TempoIdSessions extends DurableObject {}
