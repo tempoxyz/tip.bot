@@ -2024,6 +2024,8 @@ async function submitTipBatch(
         ] as const
       } catch (error) {
         if (!isInsufficientFundsError(error) && !isTempoSponsorError(error)) throw error
+        // Logs why the sender pays, such as a relay rejection, which the tip message omits.
+        console.warn('Tempo fee sponsor failed; sender pays the fee.', error)
         return [
           await sendTransactionSync(client, {
             ...parameters,
