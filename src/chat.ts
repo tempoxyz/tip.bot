@@ -279,86 +279,6 @@ export function getChat() {
       },
     })
   })
-  bot.onReaction(async (event) => {
-    if (event.adapter !== getSlack()) throw new Error('Provider not implemented yet.')
-
-    const reaction = z.parse(Slack.reactionEventSchema, event.raw)
-    if (reaction.type !== 'reaction_added') return
-    if (reaction.item.type !== 'message') return
-    if (reaction.item.channel.startsWith('D')) return
-
-    const context = await (async () => {
-      const db = DB.create(env.DB)
-      const existingReceiptWorkspace = isReceiptBoostReaction(reaction.reaction)
-        ? await db
-            .selectFrom('tip_receipt_message')
-            .innerJoin('workspace', 'workspace.id', 'tip_receipt_message.workspace_id')
-            .select([
-              'workspace.chain_id',
-              'workspace.created_at',
-              'workspace.default_amount',
-              'workspace.default_token_address',
-              'workspace.id',
-              'workspace.installed_at',
-              'workspace.name',
-              'workspace.provider',
-              'workspace.provider_id',
-              'workspace.uninstalled_at',
-              'workspace.updated_at',
-            ])
-            .where('tip_receipt_message.channel_id', '=', reaction.item.channel)
-            .where('tip_receipt_message.message_ts', '=', reaction.item.ts)
-            .executeTakeFirst()
-        : null
-      const providerId =
-        existingReceiptWorkspace?.provider_id ??
-        reaction.authorizations?.find((authorization) => authorization.team_id)?.team_id ??
-        reaction.team_id
-      const workspace = await db
-        .selectFrom('workspace')
-        .select([
-          'workspace.chain_id',
-          'workspace.created_at',
-          'workspace.default_amount',
-          'workspace.default_token_address',
-          'workspace.id',
-          'workspace.installed_at',
-          'workspace.name',
-          'workspace.provider',
-          'workspace.provider_id',
-          'workspace.uninstalled_at',
-          'workspace.updated_at',
-        ])
-        .where('workspace.provider', '=', 'slack')
-        .where('workspace.provider_id', '=', providerId)
-        .executeTakeFirst()
-      if (!workspace) return
-      const reactionTipConfigs = await db
-        .selectFrom('reaction_tip_config')
-        .select(['amount', 'emoji'])
-        .where('workspace_id', '=', workspace.id)
-        .execute()
-      const reactionTipConfig = (
-        reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
-      ).find((config) => config.emoji === reaction.reaction)
-      if (!reactionTipConfig && !isReceiptBoostReaction(reaction.reaction)) return
-      return {
-        db,
-        provider: { id: providerId, type: 'slack' },
-        ...(reactionTipConfig
-          ? {
-              reactionTipConfig: {
-                amount: reactionTipConfig.amount,
-                emoji: reactionTipConfig.emoji,
-              },
-            }
-          : {}),
-        workspace,
-      } satisfies ReactionHandlerContext
-    })()
-    if (!context) return
-    await handleSlackReactionTip(reaction, context)
-  })
   bot.onSlashCommand(getSlackCommand(env.HOST), async (event) => {
     if (event.adapter !== getSlack()) throw new Error('Provider not implemented yet.')
 
@@ -2658,6 +2578,7 @@ type TipEvent = {
 
 type ReactionHandlerContext = {
   db: DB.Type
+  lastAttempt?: boolean
   provider: ProviderContext
   reactionTipConfig?: ReactionTipConfig
   workspace: DB_gen.Selectable.workspace
@@ -3124,9 +3045,65 @@ async function resolveSlackConnectRecipient(
   }
 }
 
+export async function processSlackReaction(
+  reaction: Slack.ReactionEvent,
+  options?: { lastAttempt?: boolean },
+) {
+  if (reaction.type !== 'reaction_added') return
+  if (reaction.item.type !== 'message') return
+  if (reaction.item.channel.startsWith('D')) return
+
+  const db = DB.create(env.DB)
+  const existingReceiptWorkspace = isReceiptBoostReaction(reaction.reaction)
+    ? await db
+        .selectFrom('tip_receipt_message')
+        .innerJoin('workspace', 'workspace.id', 'tip_receipt_message.workspace_id')
+        .selectAll('workspace')
+        .where('tip_receipt_message.channel_id', '=', reaction.item.channel)
+        .where('tip_receipt_message.message_ts', '=', reaction.item.ts)
+        .executeTakeFirst()
+    : null
+  const providerId =
+    existingReceiptWorkspace?.provider_id ??
+    reaction.authorizations?.find((authorization) => authorization.team_id)?.team_id ??
+    reaction.team_id
+  const workspace = await db
+    .selectFrom('workspace')
+    .selectAll()
+    .where('provider', '=', 'slack')
+    .where('provider_id', '=', providerId)
+    .executeTakeFirst()
+  if (!workspace) return
+  const reactionTipConfigs = await db
+    .selectFrom('reaction_tip_config')
+    .select(['amount', 'emoji'])
+    .where('workspace_id', '=', workspace.id)
+    .execute()
+  const reactionTipConfig = (
+    reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
+  ).find((config) => config.emoji === reaction.reaction)
+  if (!reactionTipConfig && !isReceiptBoostReaction(reaction.reaction)) return
+  await handleSlackReactionTip(reaction, {
+    db,
+    lastAttempt: options?.lastAttempt,
+    provider: { id: providerId, type: 'slack' },
+    ...(reactionTipConfig ? { reactionTipConfig } : {}),
+    workspace,
+  })
+}
+
+export class RetrySlackReactionError extends Error {}
+
 async function handleSlackReactionTip(event: Slack.ReactionEvent, context: ReactionHandlerContext) {
   const { db, provider, reactionTipConfig } = context
   let workspace = context.workspace
+  // Payment errors retry through the queue. On its last delivery, report them to the reactor
+  // instead of leaving the event in the dead-letter queue unanswered.
+  const failOnLastAttempt = (error: unknown): { code: 'failed'; message?: string; ok: false } => {
+    if (!context.lastAttempt) throw error
+    console.error('Slack reaction payment failed on its last delivery:', error)
+    return { code: 'failed', ok: false }
+  }
 
   const installation = await getSlack().getInstallation(provider.id)
   if (!installation) return
@@ -3421,13 +3398,6 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       receipt.messageTs,
       sender.member_id,
     ].join(':')
-    const existing = await db
-      .selectFrom('tip_batch')
-      .select('id')
-      .where('idempotency_key', '=', idempotencyKey)
-      .executeTakeFirst()
-    if (existing) return
-
     const rows = await db
       .selectFrom('tip_batch')
       .innerJoin('tip', 'tip.batch_id', 'tip_batch.id')
@@ -3522,14 +3492,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       source: 'reaction',
       tokenAddress: rows[0].token_address,
       workspaceProviderId: rows[0].receipt_provider_id,
-    }).catch(
-      (error) =>
-        ({
-          code: 'failed',
-          message: error instanceof Error ? error.message : 'Boost failed.',
-          ok: false,
-        }) satisfies Tip.TipBatchResult,
-    )
+    }).catch(failOnLastAttempt)
 
     if (result.ok) {
       if (result.status === 'sent') {
@@ -3584,6 +3547,8 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       return
     }
 
+    if (result.code === 'pending' && !context.lastAttempt)
+      throw new RetrySlackReactionError('Boost still sending.')
     await postSlackEphemeral(
       provider.id,
       event.item.channel,
@@ -3664,7 +3629,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
   const recipient = resolvedRecipient.value
     ? await getConnectedSlackRecipient(db, provider.type, workspace, resolvedRecipient.value)
     : null
-  const idempotencyKey = [
+  let idempotencyKey = [
     reactionTipIdempotencyPrefix,
     workspace.id,
     event.item.channel,
@@ -3691,14 +3656,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       settingsProviderId: provider.id,
       source: 'reaction',
       workspaceProviderId: workspace.provider_id,
-    }).catch(
-      (error) =>
-        ({
-          code: 'failed',
-          message: error instanceof Error ? error.message : 'Reaction tip failed.',
-          ok: false,
-        }) satisfies Tip.TipResult,
-    )
+    }).catch(failOnLastAttempt)
     if (result.ok && result.status === 'queued') {
       const messageTs = await postSlackQueuedTipMessage(
         { db, provider, text: '', threadTs: message.thread_ts ?? event.item.ts },
@@ -3725,42 +3683,52 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
 
   const existing = await db
     .selectFrom('reaction_tip')
-    .select('id')
+    .select(['id', 'idempotency_key', 'tip_id'])
     .where('workspace_id', '=', workspace.id)
     .where('channel_id', '=', event.item.channel)
     .where('message_ts', '=', event.item.ts)
     .where('reaction', '=', event.reaction)
     .where('sender_member_id', '=', sender.memberId)
     .executeTakeFirst()
-  if (existing) return
+  if (existing?.tip_id) {
+    await updateReactionTipAggregate(provider.id, {
+      channelId: event.item.channel,
+      threadTs: message.thread_ts ?? event.item.ts,
+      workspaceId: workspace.id,
+    })
+    return
+  }
+  if (existing) idempotencyKey = existing.idempotency_key
 
-  const inserted = await (async () => {
-    const now = new Date().toISOString()
-    try {
-      await db
-        .insertInto('reaction_tip')
-        .values({
-          channel_id: event.item.channel,
-          created_at: now,
-          id: Nanoid.generate(),
-          idempotency_key: idempotencyKey,
-          message_ts: event.item.ts,
-          reaction: event.reaction,
-          recipient_member_id: recipient.memberId,
-          sender_member_id: sender.memberId,
-          thread_ts: message.thread_ts ?? event.item.ts,
-          tip_id: null,
-          updated_at: now,
-          workspace_id: workspace.id,
-        })
-        .execute()
-      return true
-    } catch (error) {
-      if (isUniqueConstraintError(error)) return false
-      throw error
-    }
-  })()
-  if (!inserted) return
+  const inserted = existing
+    ? true
+    : await (async () => {
+        const now = new Date().toISOString()
+        try {
+          await db
+            .insertInto('reaction_tip')
+            .values({
+              channel_id: event.item.channel,
+              created_at: now,
+              id: Nanoid.generate(),
+              idempotency_key: idempotencyKey,
+              message_ts: event.item.ts,
+              reaction: event.reaction,
+              recipient_member_id: recipient.memberId,
+              sender_member_id: sender.memberId,
+              thread_ts: message.thread_ts ?? event.item.ts,
+              tip_id: null,
+              updated_at: now,
+              workspace_id: workspace.id,
+            })
+            .execute()
+          return true
+        } catch (error) {
+          if (isUniqueConstraintError(error)) return false
+          throw error
+        }
+      })()
+  if (!inserted) throw new RetrySlackReactionError('Reaction marker insert raced.')
 
   const result = await Tip.handleTipBatchRequest(env, {
     amount: reactionTipConfig.amount,
@@ -3774,14 +3742,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     settingsProviderId: provider.id,
     source: 'reaction',
     workspaceProviderId: workspace.provider_id,
-  }).catch(
-    (error) =>
-      ({
-        code: 'failed',
-        message: error instanceof Error ? error.message : 'Reaction tip failed.',
-        ok: false,
-      }) satisfies Tip.TipResult,
-  )
+  }).catch(failOnLastAttempt)
 
   if (result.ok) {
     const tip = await db
@@ -3789,7 +3750,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       .select('id')
       .where('idempotency_key', '=', idempotencyKey)
       .executeTakeFirst()
-    if (!tip) return
+    if (!tip) throw new RetrySlackReactionError('Reaction payment has no tip yet.')
 
     await db
       .updateTable('reaction_tip')
@@ -3800,8 +3761,6 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       channelId: event.item.channel,
       threadTs: message.thread_ts ?? event.item.ts,
       workspaceId: workspace.id,
-    }).catch((error) => {
-      console.error('Failed to update Slack reaction tip aggregate:', error)
     })
     return
   }
@@ -3841,6 +3800,12 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     return
   }
 
+  if (result.code === 'pending') {
+    if (!context.lastAttempt) throw new RetrySlackReactionError('Payment still sending.')
+    // Keeps the marker, so a later reaction resumes this payment with its idempotency key.
+    await postSlackEphemeral(provider.id, event.item.channel, event.user, 'Payment still sending.')
+    return
+  }
   await db.deleteFrom('reaction_tip').where('idempotency_key', '=', idempotencyKey).execute()
   await postSlackEphemeral(
     provider.id,
@@ -3849,7 +3814,6 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     (() => {
       if (result.code === 'insufficient_funds')
         return 'Payment not sent. Your wallet has insufficient funds. Add funds and try again.'
-      if (result.code === 'pending') return 'Payment still sending.'
       return 'Payment failed.'
     })(),
   )
