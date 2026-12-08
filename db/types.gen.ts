@@ -15,6 +15,7 @@ export interface DB {
   reaction_tip_config: reaction_tip_config
   reaction_tip_thread: reaction_tip_thread
   receipt_boost_thread: receipt_boost_thread
+  tempo_id_intent: tempo_id_intent
   tip: tip
   tip_airdrop: tip_airdrop
   tip_airdrop_claim: tip_airdrop_claim
@@ -196,6 +197,13 @@ type receipt_boost_thread = {
   workspace_id: string
 }
 
+type tempo_id_intent = {
+  created_at: string
+  expires_at: string
+  intent: string
+  session_id: string
+}
+
 type tip = {
   access_key_id: string | null
   amount: number
@@ -371,6 +379,7 @@ export declare namespace DB {
   type reaction_tip_config = k.Selectable<DB['reaction_tip_config']>
   type reaction_tip_thread = k.Selectable<DB['reaction_tip_thread']>
   type receipt_boost_thread = k.Selectable<DB['receipt_boost_thread']>
+  type tempo_id_intent = k.Selectable<DB['tempo_id_intent']>
   type tip = k.Selectable<DB['tip']>
   type tip_airdrop = k.Selectable<DB['tip_airdrop']>
   type tip_airdrop_claim = k.Selectable<DB['tip_airdrop_claim']>
@@ -395,6 +404,7 @@ export declare namespace DB {
     type reaction_tip_config = k.Insertable<DB['reaction_tip_config']>
     type reaction_tip_thread = k.Insertable<DB['reaction_tip_thread']>
     type receipt_boost_thread = k.Insertable<DB['receipt_boost_thread']>
+    type tempo_id_intent = k.Insertable<DB['tempo_id_intent']>
     type tip = k.Insertable<DB['tip']>
     type tip_airdrop = k.Insertable<DB['tip_airdrop']>
     type tip_airdrop_claim = k.Insertable<DB['tip_airdrop_claim']>
@@ -420,6 +430,7 @@ export declare namespace DB {
     type reaction_tip_config = k.Selectable<DB['reaction_tip_config']>
     type reaction_tip_thread = k.Selectable<DB['reaction_tip_thread']>
     type receipt_boost_thread = k.Selectable<DB['receipt_boost_thread']>
+    type tempo_id_intent = k.Selectable<DB['tempo_id_intent']>
     type tip = k.Selectable<DB['tip']>
     type tip_airdrop = k.Selectable<DB['tip_airdrop']>
     type tip_airdrop_claim = k.Selectable<DB['tip_airdrop_claim']>
@@ -445,6 +456,7 @@ export declare namespace DB {
     type reaction_tip_config = k.Updateable<DB['reaction_tip_config']>
     type reaction_tip_thread = k.Updateable<DB['reaction_tip_thread']>
     type receipt_boost_thread = k.Updateable<DB['receipt_boost_thread']>
+    type tempo_id_intent = k.Updateable<DB['tempo_id_intent']>
     type tip = k.Updateable<DB['tip']>
     type tip_airdrop = k.Updateable<DB['tip_airdrop']>
     type tip_airdrop_claim = k.Updateable<DB['tip_airdrop_claim']>

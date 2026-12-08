@@ -145,14 +145,6 @@ export async function verifyKeyAuthorization(input: {
   )
     throw new Error('Key authorization scopes do not match Tipbot policy.')
 
-  const unsigned = KeyAuthorization.from({
-    address: authorization.address,
-    chainId: authorization.chainId,
-    expiry: authorization.expiry,
-    limits: authorization.limits,
-    scopes: authorization.scopes,
-    type: authorization.type,
-  })
   const valid = await verifyHash(
     createClient({
       chain: Tempo.getChain(input.chainId),
@@ -160,7 +152,8 @@ export async function verifyKeyAuthorization(input: {
     }),
     {
       address: rootAddress,
-      hash: KeyAuthorization.getSignPayload(unsigned),
+      // Hashes every signed field, such as the witness Tempo ID binds at a passkey sign-in.
+      hash: KeyAuthorization.getSignPayload(authorization),
       signature: SignatureEnvelope.serialize(authorization.signature, {
         magic: authorization.signature.type === 'webAuthn',
       }),

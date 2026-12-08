@@ -1,4 +1,5 @@
-import { Secp256k1 } from 'ox'
+import { AbiFunction, Address, Hex, Secp256k1, Signature } from 'ox'
+import { KeyAuthorization, SignatureEnvelope } from 'ox/tempo'
 import { Account } from 'viem/tempo'
 import { expect, test, vi } from 'vitest'
 import * as AccessKey from '#/lib/accessKey.ts'
@@ -220,6 +221,68 @@ test('rejects key authorizations with invalid signatures', async () => {
       }),
     ).rejects.toThrow('Key authorization signature is invalid.')
     expect(verifyHash).toHaveBeenCalledOnce()
+  } finally {
+    vi.doUnmock('viem/actions')
+    vi.resetModules()
+  }
+})
+
+test('verifies key authorizations whose signature covers a witness', async () => {
+  // Recovers the signer from the hash that verifyKeyAuthorization passes, so a hash that drops a
+  // signed field fails.
+  const verifyHash = vi.fn(
+    async (_client: unknown, input: { address: string; hash: Hex.Hex; signature: Hex.Hex }) =>
+      Address.isEqual(
+        Secp256k1.recoverAddress({
+          payload: input.hash,
+          signature: Signature.fromHex(input.signature),
+        }),
+        input.address as Address.Address,
+      ),
+  )
+  vi.resetModules()
+  vi.doMock('viem/actions', () => ({ verifyHash }))
+
+  try {
+    const AccountLink = await import('#/lib/accountLink.ts')
+    const accessKey = AccessKey.generate()
+    const rootPrivateKey = Secp256k1.randomPrivateKey()
+    const rootAddress = Address.fromPublicKey(
+      Secp256k1.getPublicKey({ privateKey: rootPrivateKey }),
+    )
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() // 30 days
+    const tokenAddress = Tempo.addressLookup.pathUsd
+    // Tempo ID binds a witness to the key authorization of a passkey sign-in.
+    const unsigned = KeyAuthorization.from({
+      address: accessKey.address as Address.Address,
+      chainId: BigInt(Tempo.chainLookup.testnet),
+      expiry: Math.floor(new Date(expiresAt).getTime() / 1000),
+      limits: [{ limit: 10_000_000n, period: 24 * 60 * 60, token: tokenAddress }],
+      scopes: [
+        { address: tokenAddress, selector: AbiFunction.getSelector('transfer(address,uint256)') },
+      ],
+      type: 'secp256k1',
+      witness: Hex.random(32),
+    })
+    const signature = Secp256k1.sign({
+      payload: KeyAuthorization.getSignPayload(unsigned),
+      privateKey: rootPrivateKey,
+    })
+    const keyAuthorization = KeyAuthorization.toRpc(
+      KeyAuthorization.from(unsigned, { signature: SignatureEnvelope.from(signature) }),
+    )
+
+    await expect(
+      AccountLink.verifyKeyAuthorization({
+        accessKeyAddress: accessKey.address,
+        chainId: Tempo.chainLookup.testnet,
+        env: rpcEnv,
+        expiresAt,
+        keyAuthorization,
+        rootAddress,
+        tokenAddress,
+      }),
+    ).resolves.toMatchObject({ rootAddress: Address.checksum(rootAddress) })
   } finally {
     vi.doUnmock('viem/actions')
     vi.resetModules()

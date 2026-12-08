@@ -24,6 +24,9 @@ export const Route = createRootRoute({
           content: __ENV__ === 'production' ? 'index, follow' : 'noindex, nofollow',
           name: 'robots',
         },
+        // Paints the page's own background before the stylesheet loads, so a redirect back from
+        // Tempo ID shows no blank frame in the browser's colors.
+        { content: 'light dark', name: 'color-scheme' },
         { content: '#111111', name: 'theme-color' },
         { content: siteDescription, property: 'og:description' },
         { content: siteImageUrl, property: 'og:image' },
@@ -41,6 +44,8 @@ export const Route = createRootRoute({
         { content: siteName, name: 'twitter:title' },
         { title: siteName },
       ],
+      // Matches bg-bg2, the pages' background, which the stylesheet sets.
+      styles: [{ children: 'html{background:light-dark(#fff,#0a0a0a)}' }],
     }
   },
   component: Component,

@@ -1,10 +1,10 @@
 import serverEntry from '@tanstack/react-start/server-entry'
-import { Kv as AccountsKv } from 'accounts/server'
 import { DurableObject } from 'cloudflare:workers'
 import { api } from '#/api.ts'
 import * as Chat from '#/chat.ts'
 import { closeExpired } from '#/crons/close.ts'
 import { rpc } from '#/lib/rpc.ts'
+import * as TempoId from '#/lib/tempoId.ts'
 import { processPendingTipMessage } from '#/queues/pendingTip.ts'
 import { processSlackReactionMessage } from '#/queues/slackReaction.ts'
 import { z } from 'zod'
@@ -87,7 +87,7 @@ declare module '@tanstack/react-router' {
 }
 
 export { TipbotChatStateDO } from '#/objects/chatState.ts'
-export class NonceStorage extends AccountsKv.NonceStorage {}
-// Bound only in preview Workers, whose builds must export it. #121 replaces it with Tempo ID's
-// session store.
-export class TempoIdSessions extends DurableObject {}
+export class TempoIdSessions extends TempoId.Sessions {}
+// Unused since Tempo ID replaced the wallet sign-in. Production's Deploy Broker checks the classes
+// the live Worker exports and cannot delete one without a policy change, so it stays exported.
+export class NonceStorage extends DurableObject {}

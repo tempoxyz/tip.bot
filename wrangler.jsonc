@@ -27,8 +27,8 @@
         "class_name": "TipbotChatStateDO",
       },
       {
-        "name": "AUTH_NONCE",
-        "class_name": "NonceStorage",
+        "name": "TEMPO_ID_SESSIONS",
+        "class_name": "TempoIdSessions",
       },
     ],
   },
@@ -71,6 +71,13 @@
       "tag": "auth_nonce_v1",
       "new_classes": ["NonceStorage"],
     },
+    {
+      // Tempo ID sessions replace the sign-in nonces of the earlier wallet sign-in. NonceStorage
+      // stays as an empty export: production's Deploy Broker cannot delete a class without a
+      // policy change (scripts/broker-build.ts).
+      "tag": "tempo_id_sessions_v1",
+      "new_sqlite_classes": ["TempoIdSessions"],
+    },
   ],
   "secrets": {
     "required": [
@@ -81,6 +88,7 @@
       "SLACK_CLIENT_SECRET",
       "SLACK_SIGNING_SECRET",
       "TEMPO_API_KEY",
+      "TEMPO_ID_CLIENT_SECRET",
       "TWITTER_ACCESS_TOKEN",
       "TWITTER_ACCESS_TOKEN_SECRET",
       "TWITTER_BEARER_TOKEN",
@@ -93,6 +101,8 @@
   "vars": {
     "HOST": "tipbot.localhost",
     "SLACK_API_URL": "https://slack.com/api",
+    "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
+    "TEMPO_ID_URL": "https://id.tempo.xyz",
     "TWITTER_API_URL": "https://api.twitter.com",
     "TWITTER_BOT_HANDLE": "tipbotgg",
   },
@@ -110,35 +120,11 @@
           "migrations_dir": "db/migrations",
         },
       ],
-      // Preview Workers alone get Tempo ID sessions until the deploy policy allows the class in
-      // production. Migrations override per environment, so this repeats the top-level ones.
-      "migrations": [
-        {
-          "tag": "chat_state_v1",
-          "new_sqlite_classes": ["ChatStateDO"],
-        },
-        {
-          "tag": "tipbot_chat_state_v2",
-          "renamed_classes": [{ "from": "ChatStateDO", "to": "TipbotChatStateDO" }],
-        },
-        {
-          "tag": "auth_nonce_v1",
-          "new_classes": ["NonceStorage"],
-        },
-        {
-          "tag": "tempo_id_sessions_v1",
-          "new_sqlite_classes": ["TempoIdSessions"],
-        },
-      ],
       "durable_objects": {
         "bindings": [
           {
             "name": "CHAT_STATE",
             "class_name": "TipbotChatStateDO",
-          },
-          {
-            "name": "AUTH_NONCE",
-            "class_name": "NonceStorage",
           },
           {
             "name": "TEMPO_ID_SESSIONS",
@@ -200,6 +186,7 @@
           "SLACK_CLIENT_SECRET",
           "SLACK_SIGNING_SECRET",
           "TEMPO_API_KEY",
+          "TEMPO_ID_CLIENT_SECRET",
         ],
       },
       "vars": {
@@ -234,8 +221,8 @@
             "class_name": "TipbotChatStateDO",
           },
           {
-            "name": "AUTH_NONCE",
-            "class_name": "NonceStorage",
+            "name": "TEMPO_ID_SESSIONS",
+            "class_name": "TempoIdSessions",
           },
         ],
       },
@@ -293,6 +280,7 @@
           "SLACK_CLIENT_SECRET",
           "SLACK_SIGNING_SECRET",
           "TEMPO_API_KEY",
+          "TEMPO_ID_CLIENT_SECRET",
           "TWITTER_ACCESS_TOKEN",
           "TWITTER_ACCESS_TOKEN_SECRET",
           "TWITTER_BEARER_TOKEN",
@@ -309,6 +297,8 @@
         "CLOUDFLARE_DEPLOY_BROKER_NEW_RESOURCES": "{\"buckets\":[],\"pipelines\":[],\"queues\":[{\"name\":\"tipbot-slack-reaction\"},{\"name\":\"tipbot-slack-reaction-dlq\"}]}",
         "HOST": "tip.bot",
         "SLACK_API_URL": "https://slack.com/api",
+        "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
+        "TEMPO_ID_URL": "https://id.tempo.xyz",
         "TWITTER_API_URL": "https://api.twitter.com",
         "TWITTER_BOT_HANDLE": "tipbotgg",
       },

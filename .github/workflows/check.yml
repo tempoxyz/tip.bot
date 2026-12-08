@@ -12,8 +12,11 @@ permissions:
   contents: read
 
 env:
-  # Pinned known-good Tempo Docker image. Supports tags or sha256 digests.
-  VITE_TEMPO_IMAGE: sha256:80769b5615556fcdb9f158de0c699523613fb3901c2df3e58bc770dab106ead1
+  # Pinned Tempo ID image of the end-to-end suite, by the `tempoxyz/id` commit that built it.
+  ID_DEV_IMAGE: ghcr.io/tempoxyz/id-dev:74dfbdfe4dbc212f21257cb4e9bd60c62315d37b
+  # Pinned known-good Tempo Docker image (1.18.2, with T11's 300-second expiring nonces). Supports
+  # tags or sha256 digests.
+  VITE_TEMPO_IMAGE: sha256:badb471dc472f87d0da45e4b3983d177599a792bc6b7aabbc3aac07b0e79e035
   WRANGLER_SEND_METRICS: false
 
 jobs:
@@ -140,9 +143,11 @@ jobs:
     name: E2E
     # Playwright 1.59 has no Chromium build for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
+    # The id-dev image is private to the organization, so the job reads it with its token.
     permissions:
       contents: read
       id-token: write
+      packages: read
     steps:
       - name: Secure runner
         uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
@@ -163,6 +168,11 @@ jobs:
           # shellcheck disable=SC2015
           (cd node_modules/better-sqlite3 && ./node_modules/.bin/prebuild-install || node-gyp rebuild --release)
           node -e "new (require('better-sqlite3'))(':memory:').close()"
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Run E2E tests
         run: pnpm test:e2e
