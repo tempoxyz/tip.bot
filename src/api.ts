@@ -1106,11 +1106,19 @@ export const api = new Hono<{
     })()
     if (reaction) {
       if (reaction.type === 'reaction_removed') return new Response('', { status: 200 })
+      // Slack retries an event it thinks went unanswered; enqueue each event_id once.
+      await Chat.getChat().initialize()
+      const duplicateKey = `slack:webhook:${reaction.event_id}`
+      const inserted = await Chat.getChat()
+        .getState()
+        .setIfNotExists(duplicateKey, true, 65 * 60 * 1000) // 65 minutes
+      if (!inserted) return new Response('', { status: 200 })
       try {
         await c.env.SLACK_REACTION_QUEUE.send(reaction)
         return new Response('', { status: 200 })
       } catch (error) {
         console.error('Failed to enqueue signed Slack reaction event:', error)
+        await Chat.getChat().getState().delete(duplicateKey)
         return new Response('Queue unavailable', { status: 503 })
       }
     }

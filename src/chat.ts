@@ -2560,6 +2560,7 @@ type TipEvent = {
 
 type ReactionHandlerContext = {
   db: DB.Type
+  lastAttempt?: boolean
   provider: ProviderContext
   reactionTipConfig?: ReactionTipConfig
   workspace: DB_gen.Selectable.workspace
@@ -3024,7 +3025,10 @@ async function resolveSlackConnectRecipient(
   }
 }
 
-export async function processSlackReaction(reaction: Slack.ReactionEvent) {
+export async function processSlackReaction(
+  reaction: Slack.ReactionEvent,
+  options?: { lastAttempt?: boolean },
+) {
   if (reaction.type !== 'reaction_added') return
   if (reaction.item.type !== 'message') return
   if (reaction.item.channel.startsWith('D')) return
@@ -3061,6 +3065,7 @@ export async function processSlackReaction(reaction: Slack.ReactionEvent) {
   if (!reactionTipConfig && !isReceiptBoostReaction(reaction.reaction)) return
   await handleSlackReactionTip(reaction, {
     db,
+    lastAttempt: options?.lastAttempt,
     provider: { id: providerId, type: 'slack' },
     ...(reactionTipConfig ? { reactionTipConfig } : {}),
     workspace,
@@ -3072,6 +3077,13 @@ export class RetrySlackReactionError extends Error {}
 async function handleSlackReactionTip(event: Slack.ReactionEvent, context: ReactionHandlerContext) {
   const { db, provider, reactionTipConfig } = context
   let workspace = context.workspace
+  // Payment errors retry through the queue. On its last delivery, report them to the reactor
+  // instead of leaving the event in the dead-letter queue unanswered.
+  const failOnLastAttempt = (error: unknown): { code: 'failed'; message?: string; ok: false } => {
+    if (!context.lastAttempt) throw error
+    console.error('Slack reaction payment failed on its last delivery:', error)
+    return { code: 'failed', ok: false }
+  }
 
   const installation = await getSlack().getInstallation(provider.id)
   if (!installation) return
@@ -3366,13 +3378,6 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       receipt.messageTs,
       sender.member_id,
     ].join(':')
-    const existing = await db
-      .selectFrom('tip_batch')
-      .select('id')
-      .where('idempotency_key', '=', idempotencyKey)
-      .executeTakeFirst()
-    if (existing) return
-
     const rows = await db
       .selectFrom('tip_batch')
       .innerJoin('tip', 'tip.batch_id', 'tip_batch.id')
@@ -3467,7 +3472,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       source: 'reaction',
       tokenAddress: rows[0].token_address,
       workspaceProviderId: rows[0].receipt_provider_id,
-    })
+    }).catch(failOnLastAttempt)
 
     if (result.ok) {
       if (result.status === 'sent') {
@@ -3522,7 +3527,8 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       return
     }
 
-    if (result.code === 'pending') throw new RetrySlackReactionError('Boost still sending.')
+    if (result.code === 'pending' && !context.lastAttempt)
+      throw new RetrySlackReactionError('Boost still sending.')
     await postSlackEphemeral(
       provider.id,
       event.item.channel,
@@ -3530,6 +3536,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       (() => {
         if (result.code === 'insufficient_funds')
           return 'Boost not sent. Your wallet has insufficient funds.'
+        if (result.code === 'pending') return 'Boost still sending.'
         if (result.code === 'recipient_unconnected')
           return 'Boost not sent. A recipient needs to connect Tipbot before receiving payments.'
         if (result.code === 'self_tip') return 'Boost not sent. Cannot send a payment to yourself.'
@@ -3629,7 +3636,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       settingsProviderId: provider.id,
       source: 'reaction',
       workspaceProviderId: workspace.provider_id,
-    })
+    }).catch(failOnLastAttempt)
     if (result.ok && result.status === 'queued') {
       const messageTs = await postSlackQueuedTipMessage(
         { db, provider, text: '', threadTs: message.thread_ts ?? event.item.ts },
@@ -3715,7 +3722,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     settingsProviderId: provider.id,
     source: 'reaction',
     workspaceProviderId: workspace.provider_id,
-  })
+  }).catch(failOnLastAttempt)
 
   if (result.ok) {
     const tip = await db
@@ -3773,7 +3780,12 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     return
   }
 
-  if (result.code === 'pending') throw new RetrySlackReactionError('Payment still sending.')
+  if (result.code === 'pending') {
+    if (!context.lastAttempt) throw new RetrySlackReactionError('Payment still sending.')
+    // Keeps the marker, so a later reaction resumes this payment with its idempotency key.
+    await postSlackEphemeral(provider.id, event.item.channel, event.user, 'Payment still sending.')
+    return
+  }
   await db.deleteFrom('reaction_tip').where('idempotency_key', '=', idempotencyKey).execute()
   await postSlackEphemeral(
     provider.id,

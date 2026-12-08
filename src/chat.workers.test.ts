@@ -5955,6 +5955,108 @@ test('reaction queue retries unexpected payment errors without deleting its mark
   expect(reactionTips).toEqual([{ tip_id: null, workspace_id: connected.workspace.id }])
 })
 
+test('reaction queue reports payment errors on the last delivery', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+  const connected = await connectTipAccounts()
+  const channelId = await createSlackTestChannel('rt')
+  const message = await memberSlack.chat.postMessage({
+    channel: channelId,
+    text: 'last delivery of failed reaction processing',
+  })
+  if (!message.ts) throw new Error('Expected Slack message timestamp.')
+  vi.spyOn(Tip, 'handleTipBatchRequest').mockRejectedValue(new Error('D1 unavailable'))
+  const batch = createMessageBatch<processSlackReactionMessage.Body>(
+    processSlackReactionMessage.queueName,
+    [
+      {
+        attempts: 4,
+        body: {
+          event_ts: `${message.ts}-reaction`,
+          item: { channel: channelId, ts: message.ts, type: 'message' },
+          item_user: Constants.slack.memberUserId,
+          reaction: 'money_with_wings',
+          team_id: providerId,
+          type: 'reaction_added',
+          user: Constants.slack.adminUserId,
+        },
+        id: crypto.randomUUID(),
+        timestamp: new Date(),
+      },
+    ],
+  )
+  const ackSpy = vi.spyOn(batch.messages[0]!, 'ack')
+  const retrySpy = vi.spyOn(batch.messages[0]!, 'retry')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  await entryServer.queue?.(batch, env)
+  const reactionTips = await db
+    .selectFrom('reaction_tip')
+    .select('id')
+    .where('workspace_id', '=', connected.workspace.id)
+    .execute()
+
+  expect(ackSpy).toHaveBeenCalled()
+  expect(retrySpy).not.toHaveBeenCalled()
+  expect(reactionTips).toEqual([])
+  await expectSlackPostEphemeralCall(fetchSpy, 'Payment failed.')
+})
+
+test('receipt boost retry reports the existing boost payment instead of stopping silently', async () => {
+  const connected = await connectTipAccounts()
+  await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const receiptTs = await findSlackMessageTs(
+    `<@${Constants.slack.adminUserId}> tipped <@${Constants.slack.memberUserId}> $0.001 · Receipt`,
+  )
+  // A previous delivery inserted the boost batch, then failed before replying.
+  await factory.tip_batch.insert({
+    amount_each: 1000,
+    idempotency_key: [
+      Chat.receiptBoostIdempotencyPrefix.replace(/:$/, ''),
+      connected.workspace.id,
+      Constants.slack.channelId,
+      receiptTs,
+      connected.senderMember.id,
+    ].join(':'),
+    provider: 'slack',
+    provider_channel_id: Constants.slack.channelId,
+    provider_id: providerId,
+    recipient_count: 1,
+    sender_member_id: connected.senderMember.id,
+    source: 'reaction',
+    status: 'pending',
+    token_address: Tempo.addressLookup.pathUsd,
+    total_amount: 1000,
+    workspace_id: connected.workspace.id,
+  })
+  const batch = createMessageBatch<processSlackReactionMessage.Body>(
+    processSlackReactionMessage.queueName,
+    [
+      {
+        attempts: 2,
+        body: {
+          event_ts: `${receiptTs}-boost`,
+          item: { channel: Constants.slack.channelId, ts: receiptTs, type: 'message' },
+          item_user: Constants.slack.botUserId,
+          reaction: '+',
+          team_id: providerId,
+          type: 'reaction_added',
+          user: Constants.slack.adminUserId,
+        },
+        id: crypto.randomUUID(),
+        timestamp: new Date(),
+      },
+    ],
+  )
+  const ackSpy = vi.spyOn(batch.messages[0]!, 'ack')
+  const retrySpy = vi.spyOn(batch.messages[0]!, 'retry')
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  await entryServer.queue?.(batch, env)
+
+  expect(ackSpy).not.toHaveBeenCalled()
+  expect(retrySpy).toHaveBeenCalledWith({ delaySeconds: 45 })
+}, 20_000) // 20 seconds
+
 test('reaction tipping reports unconnected sender', async () => {
   const fetchSpy = vi.spyOn(globalThis, 'fetch')
   await connectTipAccounts()

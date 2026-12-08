@@ -1359,6 +1359,21 @@ describe('/api/chat/slack', () => {
       user: Constants.slack.adminUserId,
     })
     expect(executionCtx.waitUntil).not.toHaveBeenCalled()
+
+    const retried = await client.api.chat.slack.$post(
+      {},
+      {
+        headers: {
+          ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
+          'content-type': 'application/json',
+          'x-slack-retry-num': '1',
+        },
+        init: { body },
+      },
+    )
+
+    expect(retried.status).toBe(200)
+    expect(sendSpy).toHaveBeenCalledTimes(1)
   })
 
   test('acknowledges Slack reaction removals without enqueueing', async () => {
@@ -1382,22 +1397,31 @@ describe('/api/chat/slack', () => {
   })
 
   test('asks Slack to retry when reaction enqueueing fails', async () => {
-    vi.spyOn(env.SLACK_REACTION_QUEUE, 'send').mockRejectedValue(new Error('Queue unavailable'))
-    const body = slackReactionBody('reaction_added')
-
-    const response = await client.api.chat.slack.$post(
-      {},
-      {
-        headers: {
-          ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
-          'content-type': 'application/json',
+    const sendSpy = vi
+      .spyOn(env.SLACK_REACTION_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('Queue unavailable'))
+      .mockResolvedValue({ metadata: { metrics: { backlogBytes: 0, backlogCount: 0 } } })
+    const body = slackReactionBody('reaction_added', `Ev${Nanoid.generate()}`)
+    const post = async () =>
+      client.api.chat.slack.$post(
+        {},
+        {
+          headers: {
+            ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
+            'content-type': 'application/json',
+          },
+          init: { body },
         },
-        init: { body },
-      },
-    )
+      )
+
+    const response = await post()
+    // Slack's retry of the same event is enqueued, not dropped as a duplicate.
+    const retried = await post()
 
     expect(response.status).toBe(503)
     expect(await response.text()).toBe('Queue unavailable')
+    expect(retried.status).toBe(200)
+    expect(sendSpy).toHaveBeenCalledTimes(2)
     expect(executionCtx.waitUntil).not.toHaveBeenCalled()
   })
 
@@ -3150,7 +3174,10 @@ function slackFetchBodyParams(body: BodyInit | null | undefined) {
   return new URLSearchParams()
 }
 
-function slackReactionBody(type: 'reaction_added' | 'reaction_removed') {
+function slackReactionBody(
+  type: 'reaction_added' | 'reaction_removed',
+  eventId = 'EvReactionQueue',
+) {
   return JSON.stringify({
     event: {
       event_ts: '1700000000.000002',
@@ -3164,7 +3191,7 @@ function slackReactionBody(type: 'reaction_added' | 'reaction_removed') {
       type,
       user: Constants.slack.adminUserId,
     },
-    event_id: 'EvReactionQueue',
+    event_id: eventId,
     team_id: Constants.slack.teamId,
     type: 'event_callback',
   })

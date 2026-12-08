@@ -48,7 +48,7 @@
       {
         "queue": "tipbot-slack-reaction",
         "max_batch_size": 1,
-        "max_batch_timeout": 5,
+        "max_batch_timeout": 5, // 5 seconds
         "max_retries": 3,
         "retry_delay": 30, // 30 seconds
         "dead_letter_queue": "tipbot-slack-reaction-dlq",
@@ -171,7 +171,7 @@
           {
             "queue": "tipbot-slack-reaction-__PREVIEW_APEX__",
             "max_batch_size": 1,
-            "max_batch_timeout": 5,
+            "max_batch_timeout": 5, // 5 seconds
             "max_retries": 3,
             "retry_delay": 30, // 30 seconds
             "dead_letter_queue": "tipbot-slack-reaction-__PREVIEW_APEX__-dlq",
@@ -274,7 +274,7 @@
           {
             "queue": "tipbot-slack-reaction",
             "max_batch_size": 1,
-            "max_batch_timeout": 5,
+            "max_batch_timeout": 5, // 5 seconds
             "max_retries": 3,
             "retry_delay": 30, // 30 seconds
             "dead_letter_queue": "tipbot-slack-reaction-dlq",
