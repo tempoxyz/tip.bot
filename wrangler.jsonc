@@ -303,6 +303,10 @@
         ],
       },
       "vars": {
+        // The Cloudflare Deploy Broker creates these Queues on the first deploy that declares them
+        // and then owns them; tipbot-pending-tip predates the broker and is granted by name. The
+        // broker build strips this from the Worker's runtime vars.
+        "CLOUDFLARE_DEPLOY_BROKER_NEW_RESOURCES": "{\"buckets\":[],\"pipelines\":[],\"queues\":[{\"name\":\"tipbot-slack-reaction\"},{\"name\":\"tipbot-slack-reaction-dlq\"}]}",
         "HOST": "tip.bot",
         "SLACK_API_URL": "https://slack.com/api",
         "TWITTER_API_URL": "https://api.twitter.com",
