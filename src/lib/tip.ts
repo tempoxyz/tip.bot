@@ -2329,22 +2329,22 @@ async function createSponsorshipMemo(
  * of a logged viem error, which omits the relay's response.
  */
 function describeError(error: unknown) {
-  const causes: {
-    details?: string
-    message: string
-    name: string
-    status?: number
-    url?: string
-  }[] = []
+  const causes: Record<string, unknown>[] = []
   let current: unknown = error
   while (current instanceof Error && causes.length < 10) {
     const value = current as Error & {
+      code?: number
+      data?: unknown
       details?: string
       shortMessage?: string
       status?: number
       url?: string
     }
     causes.push({
+      // The relay names why it refused a sponsorship in `data.code`, such as
+      // `production_api_key_required`.
+      ...(value.code !== undefined ? { code: value.code } : {}),
+      ...(value.data !== undefined ? { data: value.data } : {}),
       ...(value.details ? { details: value.details } : {}),
       message: value.shortMessage ?? value.message,
       name: value.name,
