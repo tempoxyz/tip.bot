@@ -2049,6 +2049,9 @@ async function submitTipBatch(
           await sendTransactionSync(sponsorClient, {
             ...parameters,
             feePayer,
+            // The sponsor pays in OUSD, the default token, not the sender's preferred fee token or
+            // the tip's, such as USDC.e, which it refuses.
+            feeToken: Tempo.getDefaultTokenAddress(input.workspace.chain_id),
           } as never),
           'sponsor' as const,
         ] as const
