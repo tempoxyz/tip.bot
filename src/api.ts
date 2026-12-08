@@ -960,7 +960,7 @@ export const api = new Hono<{
               body.set(
                 'blocks',
                 JSON.stringify(
-                  Slack.withTokenIcons(
+                  await Chat.withTokenIcons(
                     [
                       {
                         text: {
@@ -970,7 +970,7 @@ export const api = new Hono<{
                         type: 'section',
                       },
                     ],
-                    env.HOST,
+                    installation.botToken,
                   ),
                 ),
               )

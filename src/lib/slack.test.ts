@@ -87,3 +87,32 @@ test('replaces token symbols after amounts with token icons', () => {
     { text: { text: 'Pot: $10 · 3 OUSD holders', type: 'mrkdwn' }, type: 'section' },
   ])
 })
+
+test('uses workspace token emoji and falls back to icons for the rest', () => {
+  expect(
+    Slack.withTokenIcons(
+      [
+        { text: { text: '<@U1> tipped <@U2> $1 OUSD', type: 'mrkdwn' }, type: 'section' },
+        {
+          text: { text: 'Pot: $2 OUSD\nTicket: $1 USDC.e · Tickets: 2', type: 'mrkdwn' },
+          type: 'section',
+        },
+        { elements: [{ text: 'Paid $3 ousd', type: 'mrkdwn' }], type: 'context' },
+      ],
+      'tip.bot',
+      new Set(['tipbot_ousd']),
+    ),
+  ).toEqual([
+    { text: { text: '<@U1> tipped <@U2> $1 :tipbot_ousd:', type: 'mrkdwn' }, type: 'section' },
+    { text: { text: 'Pot: $2 :tipbot_ousd:', type: 'mrkdwn' }, type: 'section' },
+    {
+      elements: [
+        { text: 'Ticket: $1', type: 'mrkdwn' },
+        { alt_text: 'USDC.e', image_url: 'https://tip.bot/tokens/usdce.png', type: 'image' },
+        { text: '· Tickets: 2', type: 'mrkdwn' },
+      ],
+      type: 'context',
+    },
+    { elements: [{ text: 'Paid $3 :tipbot_ousd:', type: 'mrkdwn' }], type: 'context' },
+  ])
+})

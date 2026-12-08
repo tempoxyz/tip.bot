@@ -7991,6 +7991,40 @@ describe('/tip help', () => {
     )
     dm.fetchSpy.mockRestore()
   })
+
+  test('lists token emoji the workspace has not added', async () => {
+    const dm = setupSlackDMPostMessageFetchSpy()
+    const fetchImplementation = dm.fetchSpy.getMockImplementation()!
+    dm.fetchSpy.mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/emoji.list'))
+        return Promise.resolve(Response.json({ emoji: { tipbot_ousd: 'https://x' }, ok: true }))
+      return fetchImplementation(input, init)
+    })
+    // Skip past the cached emoji list from earlier tests
+    const now = Date.now() + 60 * 60 * 1000 // 1 hour
+    const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(now)
+
+    const response = await postSlashCommand('help', { channelId: dm.channelId })
+
+    expect(response.status).toBe(200)
+    await expectSlackPostMessageCall(
+      dm.fetchSpy,
+      dm.channelId,
+      '/tokens/pathusd.png|tipbot_pathusd>',
+    )
+    const params = await slackFetchCallBodyParams(
+      ...dm.fetchSpy.mock.calls.find((call) => {
+        const input = call[0]
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        return url.endsWith('/chat.postMessage')
+      })!,
+    )
+    expect(params.get('blocks')).not.toContain('tipbot_ousd')
+    dateSpy.mockRestore()
+    dm.fetchSpy.mockRestore()
+  })
 })
 
 describe('/tip leaderboard', () => {

@@ -206,12 +206,28 @@ export function tableUserCell(providerUserId: string) {
   }
 }
 
+/** Tokens with icons in `public/tokens`, served as `/tokens/<file>.png`. */
+export const tokenIcons = [
+  { address: Tempo.addressLookup.alphaUsd, file: 'alphausd', symbol: 'alphaUSD' },
+  { address: Tempo.addressLookup.betaUsd, file: 'betausd', symbol: 'betaUSD' },
+  { address: Tempo.addressLookup.ousd, file: 'ousd', symbol: 'OUSD' },
+  { address: Tempo.addressLookup.pathUsd, file: 'pathusd', symbol: 'pathUSD' },
+  { address: Tempo.addressLookup.thetaUsd, file: 'thetausd', symbol: 'thetaUSD' },
+  { address: Tempo.addressLookup.usdcE, file: 'usdce', symbol: 'USDC.e' },
+  { address: Tempo.addressLookup.usdt0, file: 'usdt0', symbol: 'USDT0' },
+].map((token) => ({ ...token, emoji: `tipbot_${token.file}` }))
+
 /**
- * Replaces token symbols shown after an amount (e.g. `$1 OUSD`) with token icons. Slack only
- * renders inline images in context blocks, so each section line that names a token becomes a
- * context block. Blocks without a known token symbol are returned unchanged.
+ * Replaces token symbols shown after an amount (e.g. `$1 OUSD`) with token icons. Tokens whose
+ * custom emoji (e.g. `:tipbot_ousd:`) the workspace added show inline at full size. For the rest,
+ * Slack only renders inline images in context blocks, so each section line that still names a
+ * token becomes a context block. Blocks without a known token symbol are returned unchanged.
  */
-export function withTokenIcons(blocks: readonly unknown[], host: string) {
+export function withTokenIcons(
+  blocks: readonly unknown[],
+  host: string,
+  emojiNames: ReadonlySet<string> = new Set(),
+) {
   const result = blocks.flatMap((block) => {
     const value = block as {
       elements?: { text?: unknown; type?: unknown }[]
@@ -221,7 +237,7 @@ export function withTokenIcons(blocks: readonly unknown[], host: string) {
     if (value.type === 'context' && value.elements) {
       const elements = value.elements.flatMap((element) =>
         element.type === 'mrkdwn' && typeof element.text === 'string'
-          ? tokenIconElements(element.text, host)
+          ? tokenIconElements(withTokenEmoji(element.text, emojiNames), host)
           : [element],
       )
       return [elements.length > 10 ? block : { ...value, elements }]
@@ -241,7 +257,7 @@ export function withTokenIcons(blocks: readonly unknown[], host: string) {
       if (text) output.push({ text: { text, type: 'mrkdwn' }, type: 'section' })
       sectionLines = []
     }
-    for (const line of value.text.text.split('\n')) {
+    for (const line of withTokenEmoji(value.text.text, emojiNames).split('\n')) {
       const elements = tokenIconElements(line, host)
       if (elements.length > 10 || !elements.some((element) => element.type === 'image')) {
         sectionLines.push(line)
@@ -251,7 +267,10 @@ export function withTokenIcons(blocks: readonly unknown[], host: string) {
       output.push({ elements, type: 'context' })
     }
     flush()
-    return output.some((item) => item.type === 'context') ? output : [block]
+    const text = withTokenEmoji(value.text.text, emojiNames)
+    return text === value.text.text && output.every((item) => item.type === 'section')
+      ? [block]
+      : output
   })
   // Slack allows at most 50 blocks per message
   return result.length > 50 ? blocks : result
@@ -1010,20 +1029,34 @@ async function withSlackBotToken<value>(
   return await fn()
 }
 
+// Matches Slack links (skipped so their labels stay intact) and token symbols after a currency
+// amount, such as `$1 OUSD`
+const tokenSymbolPattern = new RegExp(
+  `<[^>]*>|(?<=\\p{Sc}[\\d.,]+ )(${tokenIcons.map((token) => token.symbol.replace('.', '\\.')).join('|')})(?!\\w)`,
+  'giu',
+)
+
+function tokenIcon(symbol: string) {
+  return tokenIcons.find((token) => token.symbol.toLowerCase() === symbol.toLowerCase())!
+}
+
+function withTokenEmoji(text: string, emojiNames: ReadonlySet<string>) {
+  return text.replace(tokenSymbolPattern, (match, symbol?: string) => {
+    if (!symbol || !emojiNames.has(tokenIcon(symbol).emoji)) return match
+    return `:${tokenIcon(symbol).emoji}:`
+  })
+}
+
 function tokenIconElements(text: string, host: string) {
   const elements: { alt_text?: string; image_url?: string; text?: string; type: string }[] = []
   let index = 0
-  // Matches Slack links (skipped so their labels stay intact) and token symbols after a
-  // currency amount, such as `$1 OUSD`
-  for (const match of text.matchAll(
-    /<[^>]*>|(?<=\p{Sc}[\d.,]+ )(alphaUSD|betaUSD|OUSD|pathUSD|thetaUSD|USDC\.e|USDT0)(?!\w)/giu,
-  )) {
+  for (const match of text.matchAll(tokenSymbolPattern)) {
     if (!match[1]) continue
     const before = text.slice(index, match.index).trim()
     if (before) elements.push({ text: before, type: 'mrkdwn' })
     elements.push({
       alt_text: match[1],
-      image_url: `https://${host}/tokens/${match[1].toLowerCase().replace('.', '')}.png`,
+      image_url: `https://${host}/tokens/${tokenIcon(match[1]).file}.png`,
       type: 'image',
     })
     index = match.index + match[0].length

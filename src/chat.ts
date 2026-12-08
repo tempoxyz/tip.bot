@@ -1198,7 +1198,7 @@ const modalSubmits = {
       workspace_default_token_address: workspace.default_token_address,
     })
     const body = new URLSearchParams()
-    body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
+    body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
     body.set('channel', metadata.channelId)
     body.set('text', message.text)
     if (metadata.threadTs) body.set('thread_ts', metadata.threadTs)
@@ -1595,7 +1595,7 @@ const handlers = {
       workspace_default_token_address: workspace.default_token_address,
     })
     const body = new URLSearchParams()
-    body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
+    body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
     body.set('channel', Slack.getChannelId(event.channel.id))
     body.set('text', message.text)
     if (ctx.threadTs) body.set('thread_ts', ctx.threadTs)
@@ -1903,6 +1903,20 @@ const handlers = {
         'Send by reacting to a message',
       ],
     ]
+    const missingTokenEmoji = await (async () => {
+      // Token icons show at full size once the workspace adds their `tipbot_*` emoji
+      const installation = await getSlack().getInstallation(ctx.provider.id)
+      if (!installation) return []
+      const emojiNames = await getTokenEmojiNames(installation.botToken)
+      return Slack.tokenIcons.filter(
+        (token) =>
+          Tempo.isAllowedToken(workspace?.chain_id ?? Tempo.chainLookup.mainnet, token.address) &&
+          !emojiNames.has(token.emoji),
+      )
+    })()
+    const tokenEmojiText = missingTokenEmoji.length
+      ? `*Token icons* To show token icons at full size, download these and add them as custom emoji with the same names (workspace menu › Tools & settings › Customize workspace › Emoji): ${missingTokenEmoji.map((token) => `<https://${env.HOST}/tokens/${token.file}.png|${token.emoji}>`).join(', ')}`
+      : undefined
     const body = new URLSearchParams()
     body.set('channel', event.channel.id.replace(/^slack:/, ''))
     body.set(
@@ -1913,6 +1927,7 @@ const handlers = {
         paymentExampleRows.map((row) => `${row[0]} ${row[1]}`).join('\n'),
         '',
         mentionExampleRows.map((row) => `${row[0]} ${row[1]}`).join('\n'),
+        ...(tokenEmojiText ? ['', tokenEmojiText] : []),
       ].join('\n'),
     )
     body.set(
@@ -1948,6 +1963,9 @@ const handlers = {
           ],
           type: 'table',
         },
+        ...(tokenEmojiText
+          ? [{ text: { text: tokenEmojiText, type: 'mrkdwn' }, type: 'section' }]
+          : []),
       ]),
     )
     await postSlackPrivateReply(
@@ -2735,6 +2753,8 @@ type ParsedTipBatch = NonNullable<ReturnType<typeof Tip.parseTipBatchText>>
 export const reactionTipIdempotencyPrefix = 'reaction:'
 export const receiptBoostIdempotencyPrefix = 'boost:'
 const receiptBoostReaction = getReceiptBoostReaction(env.HOST)
+// Workspace `tipbot_*` custom emoji names by bot token, refreshed after 10 minutes
+const tokenEmojiCache = new Map<string, { emojiNames: ReadonlySet<string>; expiresAt: number }>()
 
 export function isTipAskIdempotencyKey(value: string) {
   return value.startsWith(tipAskIdempotencyPrefix)
@@ -4053,7 +4073,7 @@ export async function updateTipAskMessage(providerId: string, options: { tipAskI
     .execute()
   const message = await tipAskMessage(db, { ...tipAsk, image_files: imageFiles })
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
+  body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
   body.set('channel', tipAsk.provider_channel_id)
   body.set('text', message.text)
   body.set('ts', tipAsk.provider_message_ts)
@@ -4091,7 +4111,7 @@ export async function updateTipRaffleMessage(providerId: string, options: { tipR
 
   const message = await tipRaffleMessage(db, tipRaffle)
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
+  body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
   body.set('channel', tipRaffle.provider_channel_id)
   body.set('text', message.text)
   body.set('ts', tipRaffle.provider_message_ts)
@@ -6376,7 +6396,7 @@ async function postQueuedTipResults(
       body.set(
         'blocks',
         JSON.stringify(
-          Slack.withTokenIcons(
+          await withTokenIcons(
             [
               {
                 text: { text, type: 'mrkdwn' },
@@ -6387,7 +6407,7 @@ async function postQueuedTipResults(
                 type: 'context',
               },
             ],
-            env.HOST,
+            installation.botToken,
           ),
         ),
       )
@@ -6461,7 +6481,7 @@ async function postSlackQueuedTipMessage(
   body.set(
     'blocks',
     JSON.stringify(
-      Slack.withTokenIcons(
+      await withTokenIcons(
         [
           {
             text: { text, type: 'mrkdwn' },
@@ -6472,7 +6492,7 @@ async function postSlackQueuedTipMessage(
             type: 'context',
           },
         ],
-        env.HOST,
+        installation.botToken,
       ),
     ),
   )
@@ -6656,14 +6676,14 @@ async function updateSlackQueuedReactionTipMessage(
   body.set(
     'blocks',
     JSON.stringify(
-      Slack.withTokenIcons(
+      await withTokenIcons(
         [
           {
             text: { text, type: 'mrkdwn' },
             type: 'section',
           },
         ],
-        env.HOST,
+        botToken,
       ),
     ),
   )
@@ -6959,7 +6979,7 @@ async function postSlackReceiptMessage(
   body.set(
     'blocks',
     JSON.stringify(
-      Slack.withTokenIcons(
+      await withTokenIcons(
         (() => {
           const receiptLink = `<${Tempo.formatTxLink(chainId, transactionHash)}|Receipt>`
           return [
@@ -6980,7 +7000,7 @@ async function postSlackReceiptMessage(
               : []),
           ]
         })(),
-        env.HOST,
+        installation.botToken,
       ),
     ),
   )
@@ -7118,7 +7138,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
       : []),
   ]
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(Slack.withTokenIcons(blocks, env.HOST)))
+  body.set('blocks', JSON.stringify(await withTokenIcons(blocks, installation.botToken)))
   body.set('channel', channelId)
   body.set(
     'text',
@@ -7157,7 +7177,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
     return
   }
   const fallback = new URLSearchParams()
-  fallback.set('blocks', JSON.stringify(Slack.withTokenIcons(blocks, env.HOST)))
+  fallback.set('blocks', JSON.stringify(await withTokenIcons(blocks, installation.botToken)))
   fallback.set('channel', channelId)
   fallback.set('text', formatReceiptText(text, 'Receipt'))
   if (result.pendingTip.provider_thread_id)
@@ -7513,4 +7533,36 @@ function slackTipAskImageFiles(
 function workspaceTokenOptions(chainId?: number) {
   if (chainId === undefined) return tokenOptions
   return tokenOptions.filter((option) => Tempo.isAllowedToken(chainId, option.address))
+}
+
+/** Adds token icons to Slack blocks, using the workspace's `tipbot_*` emoji when it has them. */
+export async function withTokenIcons(blocks: readonly unknown[], botToken: string) {
+  return Slack.withTokenIcons(blocks, env.HOST, await getTokenEmojiNames(botToken))
+}
+
+async function getTokenEmojiNames(botToken: string) {
+  const cached = tokenEmojiCache.get(botToken)
+  if (cached && cached.expiresAt > Date.now()) return cached.emojiNames
+  const emojiNames = await (async () => {
+    try {
+      const response = await getSlack().withBotToken(botToken, () =>
+        fetch(`${env.SLACK_API_URL}/emoji.list`, {
+          headers: { authorization: `Bearer ${botToken}` },
+          method: 'GET',
+        }),
+      )
+      const json = z.parse(
+        z.object({ emoji: z.record(z.string(), z.string()).optional() }),
+        await response.json(),
+      )
+      return new Set(Object.keys(json.emoji ?? {}).filter((name) => name.startsWith('tipbot_')))
+    } catch {
+      return new Set<string>()
+    }
+  })()
+  tokenEmojiCache.set(botToken, {
+    emojiNames,
+    expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+  })
+  return emojiNames
 }
