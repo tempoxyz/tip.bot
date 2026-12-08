@@ -43,3 +43,47 @@ test('parses Slack mention tip text only when recipient intent is clear', () => 
   expect(Slack.parseMentionTipText('hello <@U456>')).toBe(null)
   expect(Slack.parseMentionTipText('send <!subteam^S123|@team> 1')).toBe('<!subteam^S123|@team> 1')
 })
+
+test('replaces token symbols after amounts with token icons', () => {
+  expect(
+    Slack.withTokenIcons(
+      [
+        {
+          text: {
+            text: '<@U1> sent <@U2> $0.001 OUSD for <https://x.test/OUSD|1 USDC.e> · <https://explore.tempo.xyz/tx/0x1|Receipt>\n• <@U3>',
+            type: 'mrkdwn',
+          },
+          type: 'section',
+        },
+        {
+          elements: [{ text: 'Ticket: $5 pathUSD · Tickets: 2', type: 'mrkdwn' }],
+          type: 'context',
+        },
+        { text: { text: 'Pot: $10 · 3 OUSD holders', type: 'mrkdwn' }, type: 'section' },
+      ],
+      'tip.bot',
+    ),
+  ).toEqual([
+    {
+      elements: [
+        { text: '<@U1> sent <@U2> $0.001', type: 'mrkdwn' },
+        { alt_text: 'OUSD', image_url: 'https://tip.bot/tokens/ousd.png', type: 'image' },
+        {
+          text: 'for <https://x.test/OUSD|1 USDC.e> · <https://explore.tempo.xyz/tx/0x1|Receipt>',
+          type: 'mrkdwn',
+        },
+      ],
+      type: 'context',
+    },
+    { text: { text: '• <@U3>', type: 'mrkdwn' }, type: 'section' },
+    {
+      elements: [
+        { text: 'Ticket: $5', type: 'mrkdwn' },
+        { alt_text: 'pathUSD', image_url: 'https://tip.bot/tokens/pathusd.png', type: 'image' },
+        { text: '· Tickets: 2', type: 'mrkdwn' },
+      ],
+      type: 'context',
+    },
+    { text: { text: 'Pot: $10 · 3 OUSD holders', type: 'mrkdwn' }, type: 'section' },
+  ])
+})

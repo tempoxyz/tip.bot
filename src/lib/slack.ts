@@ -206,6 +206,57 @@ export function tableUserCell(providerUserId: string) {
   }
 }
 
+/**
+ * Replaces token symbols shown after an amount (e.g. `$1 OUSD`) with token icons. Slack only
+ * renders inline images in context blocks, so each section line that names a token becomes a
+ * context block. Blocks without a known token symbol are returned unchanged.
+ */
+export function withTokenIcons(blocks: readonly unknown[], host: string) {
+  const result = blocks.flatMap((block) => {
+    const value = block as {
+      elements?: { text?: unknown; type?: unknown }[]
+      text?: { text?: unknown; type?: unknown }
+      type?: unknown
+    }
+    if (value.type === 'context' && value.elements) {
+      const elements = value.elements.flatMap((element) =>
+        element.type === 'mrkdwn' && typeof element.text === 'string'
+          ? tokenIconElements(element.text, host)
+          : [element],
+      )
+      return [elements.length > 10 ? block : { ...value, elements }]
+    }
+    if (
+      value.type !== 'section' ||
+      Object.keys(value).length !== 2 ||
+      value.text?.type !== 'mrkdwn' ||
+      typeof value.text.text !== 'string'
+    )
+      return [block]
+
+    const output: Record<string, unknown>[] = []
+    let sectionLines: string[] = []
+    const flush = () => {
+      const text = sectionLines.join('\n').trim()
+      if (text) output.push({ text: { text, type: 'mrkdwn' }, type: 'section' })
+      sectionLines = []
+    }
+    for (const line of value.text.text.split('\n')) {
+      const elements = tokenIconElements(line, host)
+      if (elements.length > 10 || !elements.some((element) => element.type === 'image')) {
+        sectionLines.push(line)
+        continue
+      }
+      flush()
+      output.push({ elements, type: 'context' })
+    }
+    flush()
+    return output.some((item) => item.type === 'context') ? output : [block]
+  })
+  // Slack allows at most 50 blocks per message
+  return result.length > 50 ? blocks : result
+}
+
 export const connectExternalCommandNames = ['connect', 'disconnect', 'help', 'status'] as const
 
 export function isConnectExternalCommand(
@@ -957,4 +1008,27 @@ async function withSlackBotToken<value>(
 ) {
   if (input.withBotToken) return await input.withBotToken(input.botToken, fn)
   return await fn()
+}
+
+function tokenIconElements(text: string, host: string) {
+  const elements: { alt_text?: string; image_url?: string; text?: string; type: string }[] = []
+  let index = 0
+  // Matches Slack links (skipped so their labels stay intact) and token symbols after a
+  // currency amount, such as `$1 OUSD`
+  for (const match of text.matchAll(
+    /<[^>]*>|(?<=\p{Sc}[\d.,]+ )(alphaUSD|betaUSD|OUSD|pathUSD|thetaUSD|USDC\.e|USDT0)(?!\w)/giu,
+  )) {
+    if (!match[1]) continue
+    const before = text.slice(index, match.index).trim()
+    if (before) elements.push({ text: before, type: 'mrkdwn' })
+    elements.push({
+      alt_text: match[1],
+      image_url: `https://${host}/tokens/${match[1].toLowerCase().replace('.', '')}.png`,
+      type: 'image',
+    })
+    index = match.index + match[0].length
+  }
+  const after = text.slice(index).trim()
+  if (after) elements.push({ text: after, type: 'mrkdwn' })
+  return elements
 }

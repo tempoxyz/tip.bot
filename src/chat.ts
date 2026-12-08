@@ -1198,7 +1198,7 @@ const modalSubmits = {
       workspace_default_token_address: workspace.default_token_address,
     })
     const body = new URLSearchParams()
-    body.set('blocks', JSON.stringify(message.blocks))
+    body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
     body.set('channel', metadata.channelId)
     body.set('text', message.text)
     if (metadata.threadTs) body.set('thread_ts', metadata.threadTs)
@@ -1595,7 +1595,7 @@ const handlers = {
       workspace_default_token_address: workspace.default_token_address,
     })
     const body = new URLSearchParams()
-    body.set('blocks', JSON.stringify(message.blocks))
+    body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
     body.set('channel', Slack.getChannelId(event.channel.id))
     body.set('text', message.text)
     if (ctx.threadTs) body.set('thread_ts', ctx.threadTs)
@@ -4053,7 +4053,7 @@ export async function updateTipAskMessage(providerId: string, options: { tipAskI
     .execute()
   const message = await tipAskMessage(db, { ...tipAsk, image_files: imageFiles })
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(message.blocks))
+  body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
   body.set('channel', tipAsk.provider_channel_id)
   body.set('text', message.text)
   body.set('ts', tipAsk.provider_message_ts)
@@ -4091,7 +4091,7 @@ export async function updateTipRaffleMessage(providerId: string, options: { tipR
 
   const message = await tipRaffleMessage(db, tipRaffle)
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(message.blocks))
+  body.set('blocks', JSON.stringify(Slack.withTokenIcons(message.blocks, env.HOST)))
   body.set('channel', tipRaffle.provider_channel_id)
   body.set('text', message.text)
   body.set('ts', tipRaffle.provider_message_ts)
@@ -6375,16 +6375,21 @@ async function postQueuedTipResults(
       const body = new URLSearchParams()
       body.set(
         'blocks',
-        JSON.stringify([
-          {
-            text: { text, type: 'mrkdwn' },
-            type: 'section',
-          },
-          {
-            elements: [{ text: context, type: 'mrkdwn' }],
-            type: 'context',
-          },
-        ]),
+        JSON.stringify(
+          Slack.withTokenIcons(
+            [
+              {
+                text: { text, type: 'mrkdwn' },
+                type: 'section',
+              },
+              {
+                elements: [{ text: context, type: 'mrkdwn' }],
+                type: 'context',
+              },
+            ],
+            env.HOST,
+          ),
+        ),
       )
       body.set('channel', event.channel.id.replace(/^slack:/, ''))
       body.set('text', `${text}. ${context}`)
@@ -6455,16 +6460,21 @@ async function postSlackQueuedTipMessage(
   const body = new URLSearchParams()
   body.set(
     'blocks',
-    JSON.stringify([
-      {
-        text: { text, type: 'mrkdwn' },
-        type: 'section',
-      },
-      {
-        elements: [{ text: context, type: 'mrkdwn' }],
-        type: 'context',
-      },
-    ]),
+    JSON.stringify(
+      Slack.withTokenIcons(
+        [
+          {
+            text: { text, type: 'mrkdwn' },
+            type: 'section',
+          },
+          {
+            elements: [{ text: context, type: 'mrkdwn' }],
+            type: 'context',
+          },
+        ],
+        env.HOST,
+      ),
+    ),
   )
   body.set('channel', options.channelId.replace(/^slack:/, ''))
   body.set('text', `${text}. ${context}`)
@@ -6645,12 +6655,17 @@ async function updateSlackQueuedReactionTipMessage(
   const body = new URLSearchParams()
   body.set(
     'blocks',
-    JSON.stringify([
-      {
-        text: { text, type: 'mrkdwn' },
-        type: 'section',
-      },
-    ]),
+    JSON.stringify(
+      Slack.withTokenIcons(
+        [
+          {
+            text: { text, type: 'mrkdwn' },
+            type: 'section',
+          },
+        ],
+        env.HOST,
+      ),
+    ),
   )
   body.set('channel', options.channelId.replace(/^slack:/, ''))
   body.set('text', text)
@@ -6944,26 +6959,29 @@ async function postSlackReceiptMessage(
   body.set(
     'blocks',
     JSON.stringify(
-      (() => {
-        const receiptLink = `<${Tempo.formatTxLink(chainId, transactionHash)}|Receipt>`
-        return [
-          {
-            text: {
-              text: formatReceiptText(receiptText, receiptLink),
-              type: 'mrkdwn',
+      Slack.withTokenIcons(
+        (() => {
+          const receiptLink = `<${Tempo.formatTxLink(chainId, transactionHash)}|Receipt>`
+          return [
+            {
+              text: {
+                text: formatReceiptText(receiptText, receiptLink),
+                type: 'mrkdwn',
+              },
+              type: 'section',
             },
-            type: 'section',
-          },
-          ...(context
-            ? [
-                {
-                  elements: [{ text: context, type: 'mrkdwn' }],
-                  type: 'context',
-                },
-              ]
-            : []),
-        ]
-      })(),
+            ...(context
+              ? [
+                  {
+                    elements: [{ text: context, type: 'mrkdwn' }],
+                    type: 'context',
+                  },
+                ]
+              : []),
+          ]
+        })(),
+        env.HOST,
+      ),
     ),
   )
   body.set('channel', event.channel.id.replace(/^slack:/, ''))
@@ -7100,7 +7118,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
       : []),
   ]
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(blocks))
+  body.set('blocks', JSON.stringify(Slack.withTokenIcons(blocks, env.HOST)))
   body.set('channel', channelId)
   body.set(
     'text',
@@ -7139,7 +7157,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
     return
   }
   const fallback = new URLSearchParams()
-  fallback.set('blocks', JSON.stringify(blocks))
+  fallback.set('blocks', JSON.stringify(Slack.withTokenIcons(blocks, env.HOST)))
   fallback.set('channel', channelId)
   fallback.set('text', formatReceiptText(text, 'Receipt'))
   if (result.pendingTip.provider_thread_id)

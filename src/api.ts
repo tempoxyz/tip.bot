@@ -959,15 +959,20 @@ export const api = new Hono<{
               const body = new URLSearchParams()
               body.set(
                 'blocks',
-                JSON.stringify([
-                  {
-                    text: {
-                      text: receiptMessage,
-                      type: 'mrkdwn',
-                    },
-                    type: 'section',
-                  },
-                ]),
+                JSON.stringify(
+                  Slack.withTokenIcons(
+                    [
+                      {
+                        text: {
+                          text: receiptMessage,
+                          type: 'mrkdwn',
+                        },
+                        type: 'section',
+                      },
+                    ],
+                    env.HOST,
+                  ),
+                ),
               )
               body.set('channel', data.payload.providerChannelId.replace(/^slack:/, ''))
               body.set('text', receiptMessage.replace(receiptLink, 'Receipt'))
