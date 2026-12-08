@@ -1198,14 +1198,14 @@ const modalSubmits = {
       workspace_default_token_address: workspace.default_token_address,
     })
     const body = new URLSearchParams()
-    body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
+    body.set('blocks', JSON.stringify(message.blocks))
     body.set('channel', metadata.channelId)
     body.set('text', message.text)
     if (metadata.threadTs) body.set('thread_ts', metadata.threadTs)
     body.set('unfurl_links', 'false')
     body.set('unfurl_media', 'false')
     const response = await getSlack().withBotToken(installation.botToken, () =>
-      fetch(`${env.SLACK_API_URL}/chat.postMessage`, {
+      fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
         body,
         headers: { authorization: `Bearer ${installation.botToken}` },
         method: 'POST',
@@ -1595,14 +1595,14 @@ const handlers = {
       workspace_default_token_address: workspace.default_token_address,
     })
     const body = new URLSearchParams()
-    body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
+    body.set('blocks', JSON.stringify(message.blocks))
     body.set('channel', Slack.getChannelId(event.channel.id))
     body.set('text', message.text)
     if (ctx.threadTs) body.set('thread_ts', ctx.threadTs)
     body.set('unfurl_links', 'false')
     body.set('unfurl_media', 'false')
     const response = await getSlack().withBotToken(installation.botToken, () =>
-      fetch(`${env.SLACK_API_URL}/chat.postMessage`, {
+      fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
         body,
         headers: { authorization: `Bearer ${installation.botToken}` },
         method: 'POST',
@@ -4073,14 +4073,14 @@ export async function updateTipAskMessage(providerId: string, options: { tipAskI
     .execute()
   const message = await tipAskMessage(db, { ...tipAsk, image_files: imageFiles })
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
+  body.set('blocks', JSON.stringify(message.blocks))
   body.set('channel', tipAsk.provider_channel_id)
   body.set('text', message.text)
   body.set('ts', tipAsk.provider_message_ts)
   body.set('unfurl_links', 'false')
   body.set('unfurl_media', 'false')
   const response = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.update`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.update`, {
       body,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -4111,14 +4111,14 @@ export async function updateTipRaffleMessage(providerId: string, options: { tipR
 
   const message = await tipRaffleMessage(db, tipRaffle)
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(await withTokenIcons(message.blocks, installation.botToken)))
+  body.set('blocks', JSON.stringify(message.blocks))
   body.set('channel', tipRaffle.provider_channel_id)
   body.set('text', message.text)
   body.set('ts', tipRaffle.provider_message_ts)
   body.set('unfurl_links', 'false')
   body.set('unfurl_media', 'false')
   const response = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.update`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.update`, {
       body,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -6395,21 +6395,16 @@ async function postQueuedTipResults(
       const body = new URLSearchParams()
       body.set(
         'blocks',
-        JSON.stringify(
-          await withTokenIcons(
-            [
-              {
-                text: { text, type: 'mrkdwn' },
-                type: 'section',
-              },
-              {
-                elements: [{ text: context, type: 'mrkdwn' }],
-                type: 'context',
-              },
-            ],
-            installation.botToken,
-          ),
-        ),
+        JSON.stringify([
+          {
+            text: { text, type: 'mrkdwn' },
+            type: 'section',
+          },
+          {
+            elements: [{ text: context, type: 'mrkdwn' }],
+            type: 'context',
+          },
+        ]),
       )
       body.set('channel', event.channel.id.replace(/^slack:/, ''))
       body.set('text', `${text}. ${context}`)
@@ -6417,7 +6412,7 @@ async function postQueuedTipResults(
       body.set('unfurl_links', 'false')
       body.set('unfurl_media', 'false')
       const response = await getSlack().withBotToken(installation.botToken, () =>
-        fetch(`${env.SLACK_API_URL}/chat.postMessage`, {
+        fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
           body,
           headers: { authorization: `Bearer ${installation.botToken}` },
           method: 'POST',
@@ -6480,21 +6475,16 @@ async function postSlackQueuedTipMessage(
   const body = new URLSearchParams()
   body.set(
     'blocks',
-    JSON.stringify(
-      await withTokenIcons(
-        [
-          {
-            text: { text, type: 'mrkdwn' },
-            type: 'section',
-          },
-          {
-            elements: [{ text: context, type: 'mrkdwn' }],
-            type: 'context',
-          },
-        ],
-        installation.botToken,
-      ),
-    ),
+    JSON.stringify([
+      {
+        text: { text, type: 'mrkdwn' },
+        type: 'section',
+      },
+      {
+        elements: [{ text: context, type: 'mrkdwn' }],
+        type: 'context',
+      },
+    ]),
   )
   body.set('channel', options.channelId.replace(/^slack:/, ''))
   body.set('text', `${text}. ${context}`)
@@ -6502,7 +6492,7 @@ async function postSlackQueuedTipMessage(
   body.set('unfurl_links', 'false')
   body.set('unfurl_media', 'false')
   const response = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.postMessage`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
       body,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -6675,17 +6665,12 @@ async function updateSlackQueuedReactionTipMessage(
   const body = new URLSearchParams()
   body.set(
     'blocks',
-    JSON.stringify(
-      await withTokenIcons(
-        [
-          {
-            text: { text, type: 'mrkdwn' },
-            type: 'section',
-          },
-        ],
-        botToken,
-      ),
-    ),
+    JSON.stringify([
+      {
+        text: { text, type: 'mrkdwn' },
+        type: 'section',
+      },
+    ]),
   )
   body.set('channel', options.channelId.replace(/^slack:/, ''))
   body.set('text', text)
@@ -6693,7 +6678,7 @@ async function updateSlackQueuedReactionTipMessage(
   body.set('unfurl_links', 'false')
   body.set('unfurl_media', 'false')
   const response = await getSlack().withBotToken(botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.update`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.update`, {
       body,
       headers: { authorization: `Bearer ${botToken}` },
       method: 'POST',
@@ -6979,29 +6964,26 @@ async function postSlackReceiptMessage(
   body.set(
     'blocks',
     JSON.stringify(
-      await withTokenIcons(
-        (() => {
-          const receiptLink = `<${Tempo.formatTxLink(chainId, transactionHash)}|Receipt>`
-          return [
-            {
-              text: {
-                text: formatReceiptText(receiptText, receiptLink),
-                type: 'mrkdwn',
-              },
-              type: 'section',
+      (() => {
+        const receiptLink = `<${Tempo.formatTxLink(chainId, transactionHash)}|Receipt>`
+        return [
+          {
+            text: {
+              text: formatReceiptText(receiptText, receiptLink),
+              type: 'mrkdwn',
             },
-            ...(context
-              ? [
-                  {
-                    elements: [{ text: context, type: 'mrkdwn' }],
-                    type: 'context',
-                  },
-                ]
-              : []),
-          ]
-        })(),
-        installation.botToken,
-      ),
+            type: 'section',
+          },
+          ...(context
+            ? [
+                {
+                  elements: [{ text: context, type: 'mrkdwn' }],
+                  type: 'context',
+                },
+              ]
+            : []),
+        ]
+      })(),
     ),
   )
   body.set('channel', event.channel.id.replace(/^slack:/, ''))
@@ -7015,7 +6997,7 @@ async function postSlackReceiptMessage(
   const method =
     user && !Slack.isDMChannelId(event.channel.id) ? 'chat.postEphemeral' : 'chat.postMessage'
   const response = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/${method}`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/${method}`, {
       body,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -7138,7 +7120,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
       : []),
   ]
   const body = new URLSearchParams()
-  body.set('blocks', JSON.stringify(await withTokenIcons(blocks, installation.botToken)))
+  body.set('blocks', JSON.stringify(blocks))
   body.set('channel', channelId)
   body.set(
     'text',
@@ -7148,7 +7130,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
   body.set('unfurl_links', 'false')
   body.set('unfurl_media', 'false')
   const response = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.update`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.update`, {
       body,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -7177,7 +7159,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
     return
   }
   const fallback = new URLSearchParams()
-  fallback.set('blocks', JSON.stringify(await withTokenIcons(blocks, installation.botToken)))
+  fallback.set('blocks', JSON.stringify(blocks))
   fallback.set('channel', channelId)
   fallback.set('text', formatReceiptText(text, 'Receipt'))
   if (result.pendingTip.provider_thread_id)
@@ -7185,7 +7167,7 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
   fallback.set('unfurl_links', 'false')
   fallback.set('unfurl_media', 'false')
   const fallbackResponse = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.postMessage`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
       body: fallback,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -7535,9 +7517,36 @@ function workspaceTokenOptions(chainId?: number) {
   return tokenOptions.filter((option) => Tempo.isAllowedToken(chainId, option.address))
 }
 
-/** Adds token icons to Slack blocks, using the workspace's `tipbot_*` emoji when it has them. */
-export async function withTokenIcons(blocks: readonly unknown[], botToken: string) {
-  return Slack.withTokenIcons(blocks, env.HOST, await getTokenEmojiNames(botToken))
+/**
+ * Sends a Slack Web API request whose form `blocks` get token icons, using the workspace's
+ * `tipbot_*` emoji when it has them. Slack rejects the whole message when it cannot download an
+ * icon image, so on `invalid_blocks` it resends the original blocks once.
+ */
+export async function fetchWithTokenIcons(
+  url: string,
+  init: { body: URLSearchParams; headers: Record<string, string>; method: string },
+) {
+  const blocks = init.body.get('blocks')
+  const botToken = init.headers.authorization?.replace(/^Bearer /, '')
+  if (!blocks || !botToken) return fetch(url, init)
+  const iconBlocks = JSON.stringify(
+    Slack.withTokenIcons(JSON.parse(blocks), env.HOST, await getTokenEmojiNames(botToken)),
+  )
+  if (iconBlocks === blocks) return fetch(url, init)
+
+  const body = new URLSearchParams(init.body)
+  body.set('blocks', iconBlocks)
+  const response = await fetch(url, { ...init, body })
+  const text = await response.text()
+  const json = (() => {
+    try {
+      return JSON.parse(text) as { error?: string }
+    } catch {
+      return {}
+    }
+  })()
+  if (json.error === 'invalid_blocks') return fetch(url, init)
+  return new Response(text, { headers: response.headers, status: response.status })
 }
 
 async function getTokenEmojiNames(botToken: string) {
@@ -7552,14 +7561,20 @@ async function getTokenEmojiNames(botToken: string) {
         }),
       )
       const json = z.parse(
-        z.object({ emoji: z.record(z.string(), z.string()).optional() }),
+        z.object({
+          emoji: z.record(z.string(), z.string()).optional(),
+          ok: z.boolean().optional(),
+        }),
         await response.json(),
       )
+      if (!json.ok) return null
       return new Set(Object.keys(json.emoji ?? {}).filter((name) => name.startsWith('tipbot_')))
     } catch {
-      return new Set<string>()
+      return null
     }
   })()
+  // Retry failed lookups on the next send instead of caching them
+  if (!emojiNames) return new Set<string>()
   tokenEmojiCache.set(botToken, {
     emojiNames,
     expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes

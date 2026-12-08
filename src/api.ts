@@ -959,20 +959,15 @@ export const api = new Hono<{
               const body = new URLSearchParams()
               body.set(
                 'blocks',
-                JSON.stringify(
-                  await Chat.withTokenIcons(
-                    [
-                      {
-                        text: {
-                          text: receiptMessage,
-                          type: 'mrkdwn',
-                        },
-                        type: 'section',
-                      },
-                    ],
-                    installation.botToken,
-                  ),
-                ),
+                JSON.stringify([
+                  {
+                    text: {
+                      text: receiptMessage,
+                      type: 'mrkdwn',
+                    },
+                    type: 'section',
+                  },
+                ]),
               )
               body.set('channel', data.payload.providerChannelId.replace(/^slack:/, ''))
               body.set('text', receiptMessage.replace(receiptLink, 'Receipt'))
@@ -981,7 +976,7 @@ export const api = new Hono<{
               body.set('unfurl_media', 'false')
               try {
                 const response = await Chat.getSlack().withBotToken(installation.botToken, () =>
-                  fetch(`${c.env.SLACK_API_URL}/chat.postMessage`, {
+                  Chat.fetchWithTokenIcons(`${c.env.SLACK_API_URL}/chat.postMessage`, {
                     body,
                     headers: { authorization: `Bearer ${installation.botToken}` },
                     method: 'POST',

@@ -8027,6 +8027,39 @@ describe('/tip help', () => {
   })
 })
 
+test('resends Slack messages without token icons when Slack rejects them', async () => {
+  const originalFetch = globalThis.fetch
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+  // Fail the emoji lookup so the message uses image icons and nothing is cached
+  fetchSpy.mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith('/emoji.list')) return Response.json({ error: 'ratelimited', ok: false })
+    if (url.endsWith('/chat.postMessage'))
+      return new URLSearchParams(init?.body as URLSearchParams).get('blocks')!.includes('"image"')
+        ? Response.json({ error: 'invalid_blocks', ok: false })
+        : Response.json({ ok: true, ts: '123.456' })
+    return originalFetch(input, init)
+  })
+  const blocks = JSON.stringify([
+    { text: { text: '<@U1> tipped <@U2> $1 USDC.e', type: 'mrkdwn' }, type: 'section' },
+  ])
+
+  const response = await Chat.fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
+    body: new URLSearchParams({ blocks, channel: 'C1' }),
+    headers: { authorization: 'Bearer xoxb-token-icons-test' },
+    method: 'POST',
+  })
+  const posts = fetchSpy.mock.calls
+    .filter((call) => call[0] === `${env.SLACK_API_URL}/chat.postMessage`)
+    .map((call) => new URLSearchParams(call[1]?.body as URLSearchParams).get('blocks'))
+
+  await expect(response.json()).resolves.toEqual({ ok: true, ts: '123.456' })
+  expect(posts).toHaveLength(2)
+  expect(posts[0]).toContain(`https://${env.HOST}/tokens/usdce.png`)
+  expect(posts[1]).toBe(blocks)
+  fetchSpy.mockRestore()
+})
+
 describe('/tip leaderboard', () => {
   test('shows received and sent counts', async () => {
     const workspace = await db
