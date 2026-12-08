@@ -506,7 +506,7 @@ describe('/tip @account', () => {
     expect(tip.confirmed_at).toEqual(expect.any(String))
   }, 20_000) // 20 seconds
 
-  test('sends tip whose fee is in the tip token, not the sender’s preferred fee token', async () => {
+  test('sends sponsored tip whose fee ignores the sender’s preferred fee token', async () => {
     await connectTipAccounts()
     const client = createClient({
       chain: Tempo.getChain(Tempo.chainLookup.localnet),

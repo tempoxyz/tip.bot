@@ -1996,8 +1996,7 @@ async function submitTipBatch(
         ],
         calls,
         chain: Tempo.getChain(input.workspace.chain_id),
-        // Fees go in the tip's token, OUSD by default, not the account's preferred fee token, such
-        // as USDC.e, which the sponsor refuses.
+        // The sender pays fees in the tip's token, which they hold; the sponsored attempt overrides it.
         feeToken: input.tokenAddress as Address.Address,
         keyAuthorization: input.authorizationUsedAt ? undefined : input.keyAuthorization,
         nonceKey: 'expiring' as const,
@@ -2016,6 +2015,9 @@ async function submitTipBatch(
           await sendTransactionSync(sponsorClient, {
             ...parameters,
             feePayer,
+            // The sponsor pays in OUSD, the default token, not the sender's preferred fee token or
+            // the tip's, such as USDC.e, which it refuses.
+            feeToken: Tempo.getDefaultTokenAddress(input.workspace.chain_id),
           } as never),
           'sponsor' as const,
         ] as const
