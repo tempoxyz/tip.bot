@@ -976,7 +976,7 @@ export const api = new Hono<{
               body.set('unfurl_media', 'false')
               try {
                 const response = await Chat.getSlack().withBotToken(installation.botToken, () =>
-                  fetch(`${c.env.SLACK_API_URL}/chat.postMessage`, {
+                  Chat.fetchWithTokenIcons(`${c.env.SLACK_API_URL}/chat.postMessage`, {
                     body,
                     headers: { authorization: `Bearer ${installation.botToken}` },
                     method: 'POST',
