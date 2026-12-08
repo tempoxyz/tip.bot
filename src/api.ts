@@ -1625,6 +1625,10 @@ async function confirmPayment(
             return `${receiptText.slice(0, lineBreakIndex).replace(/\.$/, '')} · ${receiptLink}${receiptText.slice(lineBreakIndex)}`
           })()
           const threadId = data.payload.providerThreadId
+          const feeNote =
+            result.feePayer === 'sender'
+              ? 'Fee sponsor unavailable; fee paid from your balance.'
+              : undefined
           const body = new URLSearchParams()
           body.set(
             'blocks',
@@ -1636,10 +1640,16 @@ async function confirmPayment(
                 },
                 type: 'section',
               },
+              ...(feeNote
+                ? [{ elements: [{ text: feeNote, type: 'mrkdwn' }], type: 'context' }]
+                : []),
             ]),
           )
           body.set('channel', data.payload.providerChannelId.replace(/^slack:/, ''))
-          body.set('text', receiptMessage.replace(receiptLink, 'Receipt'))
+          body.set(
+            'text',
+            `${receiptMessage.replace(receiptLink, 'Receipt')}${feeNote ? ` ${feeNote}` : ''}`,
+          )
           if (threadId) body.set('thread_ts', threadId)
           body.set('unfurl_links', 'false')
           body.set('unfurl_media', 'false')

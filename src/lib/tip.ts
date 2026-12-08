@@ -2024,7 +2024,7 @@ async function submitTipBatch(
       } catch (error) {
         if (!isInsufficientFundsError(error) && !isTempoSponsorError(error)) throw error
         // Logs why the sender pays, such as a relay rejection, which the tip message omits.
-        console.warn('Tempo fee sponsor failed; sender pays the fee.', error)
+        console.warn('Tempo fee sponsor failed; sender pays the fee.', describeError(error))
         return [await sendTransactionSync(client, parameters as never), 'sender' as const] as const
       }
     })()
@@ -2322,4 +2322,36 @@ async function createSponsorshipMemo(
     ),
   )
   return `0x74697001${Hex.fromBytes(new Uint8Array(digest)).slice(10, 66)}`
+}
+
+/**
+ * Returns an error's message, details, and causes as plain data. Workers Logs keeps only the stack
+ * of a logged viem error, which omits the relay's response.
+ */
+function describeError(error: unknown) {
+  const causes: {
+    details?: string
+    message: string
+    name: string
+    status?: number
+    url?: string
+  }[] = []
+  let current: unknown = error
+  while (current instanceof Error && causes.length < 10) {
+    const value = current as Error & {
+      details?: string
+      shortMessage?: string
+      status?: number
+      url?: string
+    }
+    causes.push({
+      ...(value.details ? { details: value.details } : {}),
+      message: value.shortMessage ?? value.message,
+      name: value.name,
+      ...(value.status ? { status: value.status } : {}),
+      ...(value.url ? { url: value.url } : {}),
+    })
+    current = value.cause
+  }
+  return JSON.stringify(causes)
 }
