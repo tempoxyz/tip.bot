@@ -65,7 +65,9 @@ beforeEach(async () => {
 function isExpectedApiWorkerLog(args: unknown[]) {
   const message = typeof args[0] === 'string' ? args[0] : ''
   return (
-    message.startsWith('Twitter webhook ') || message.startsWith('Twitter OAuth callback failed:')
+    message.startsWith('Failed to enqueue signed Slack reaction event:') ||
+    message.startsWith('Twitter webhook ') ||
+    message.startsWith('Twitter OAuth callback failed:')
   )
 }
 
@@ -1322,6 +1324,105 @@ describe('/api/chat/slack', () => {
     await Promise.all(waitUntil)
 
     expect(response.status).toBe(401)
+  })
+
+  test('durably enqueues signed Slack reaction additions before acknowledging', async () => {
+    const sendSpy = vi.spyOn(env.SLACK_REACTION_QUEUE, 'send').mockResolvedValue({
+      metadata: { metrics: { backlogBytes: 0, backlogCount: 0 } },
+    })
+    const body = slackReactionBody('reaction_added')
+
+    const response = await client.api.chat.slack.$post(
+      {},
+      {
+        headers: {
+          ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
+          'content-type': 'application/json',
+        },
+        init: { body },
+      },
+    )
+
+    expect(response.status).toBe(200)
+    expect(sendSpy).toHaveBeenCalledWith({
+      event_id: 'EvReactionQueue',
+      event_ts: '1700000000.000002',
+      item: {
+        channel: Constants.slack.channelId,
+        ts: '1700000000.000001',
+        type: 'message',
+      },
+      item_user: Constants.slack.memberUserId,
+      reaction: 'money_with_wings',
+      team_id: Constants.slack.teamId,
+      type: 'reaction_added',
+      user: Constants.slack.adminUserId,
+    })
+    expect(executionCtx.waitUntil).not.toHaveBeenCalled()
+
+    const retried = await client.api.chat.slack.$post(
+      {},
+      {
+        headers: {
+          ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
+          'content-type': 'application/json',
+          'x-slack-retry-num': '1',
+        },
+        init: { body },
+      },
+    )
+
+    expect(retried.status).toBe(200)
+    expect(sendSpy).toHaveBeenCalledTimes(1)
+  })
+
+  test('acknowledges Slack reaction removals without enqueueing', async () => {
+    const sendSpy = vi.spyOn(env.SLACK_REACTION_QUEUE, 'send')
+    const body = slackReactionBody('reaction_removed')
+
+    const response = await client.api.chat.slack.$post(
+      {},
+      {
+        headers: {
+          ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
+          'content-type': 'application/json',
+        },
+        init: { body },
+      },
+    )
+
+    expect(response.status).toBe(200)
+    expect(sendSpy).not.toHaveBeenCalled()
+    expect(executionCtx.waitUntil).not.toHaveBeenCalled()
+  })
+
+  test('asks Slack to retry when reaction enqueueing fails', async () => {
+    const sendSpy = vi
+      .spyOn(env.SLACK_REACTION_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('Queue unavailable'))
+      .mockResolvedValue({ metadata: { metrics: { backlogBytes: 0, backlogCount: 0 } } })
+    const body = slackReactionBody('reaction_added', `Ev${Nanoid.generate()}`)
+    const post = async () =>
+      client.api.chat.slack.$post(
+        {},
+        {
+          headers: {
+            ...(await createSlackHeaders(body, env.SLACK_SIGNING_SECRET)),
+            'content-type': 'application/json',
+          },
+          init: { body },
+        },
+      )
+
+    const response = await post()
+    // Slack's retry of the same event is enqueued, not dropped as a duplicate.
+    const retried = await post()
+
+    expect(response.status).toBe(503)
+    expect(await response.text()).toBe('Queue unavailable')
+    expect(retried.status).toBe(200)
+    expect(sendSpy).toHaveBeenCalledTimes(2)
+    expect(executionCtx.waitUntil).not.toHaveBeenCalled()
   })
 
   test('publishes workspace missing Home tab on app_home_opened', async () => {
@@ -3071,6 +3172,29 @@ function slackFetchBodyParams(body: BodyInit | null | undefined) {
   if (body instanceof URLSearchParams) return body
   if (typeof body === 'string') return new URLSearchParams(body)
   return new URLSearchParams()
+}
+
+function slackReactionBody(
+  type: 'reaction_added' | 'reaction_removed',
+  eventId = 'EvReactionQueue',
+) {
+  return JSON.stringify({
+    event: {
+      event_ts: '1700000000.000002',
+      item: {
+        channel: Constants.slack.channelId,
+        ts: '1700000000.000001',
+        type: 'message',
+      },
+      item_user: Constants.slack.memberUserId,
+      reaction: 'money_with_wings',
+      type,
+      user: Constants.slack.adminUserId,
+    },
+    event_id: eventId,
+    team_id: Constants.slack.teamId,
+    type: 'event_callback',
+  })
 }
 
 async function slackFetchBodyJson(
