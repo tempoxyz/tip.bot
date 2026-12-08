@@ -506,6 +506,43 @@ describe('/tip @account', () => {
     expect(tip.confirmed_at).toEqual(expect.any(String))
   }, 20_000) // 20 seconds
 
+  test('sends tip whose fee is in the tip token, not the sender’s preferred fee token', async () => {
+    await connectTipAccounts()
+    const client = createClient({
+      chain: Tempo.getChain(Tempo.chainLookup.localnet),
+      transport: http(Tempo.getRpcUrl(env, Tempo.chainLookup.localnet)),
+    })
+    const senderRoot = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey)
+    await Actions.fee.setUserTokenSync(client, {
+      account: senderRoot,
+      feeToken: Tempo.addressLookup.pathUsd,
+      token: Tempo.addressLookup.alphaUsd,
+    })
+    try {
+      await postSlashCommand(`<@${Constants.slack.memberUserId}> for fee token`)
+      const batch = await db
+        .selectFrom('tip')
+        .innerJoin('tip_batch', 'tip_batch.id', 'tip.batch_id')
+        .select('tip_batch.transaction_hash')
+        .where('tip.memo', '=', 'fee token')
+        .executeTakeFirstOrThrow()
+      const receipt = await client.request({
+        method: 'eth_getTransactionReceipt',
+        params: [batch.transaction_hash as `0x${string}`],
+      })
+
+      expect(Address.checksum((receipt as unknown as { feeToken: string }).feeToken)).toBe(
+        Address.checksum(Tempo.addressLookup.pathUsd),
+      )
+    } finally {
+      await Actions.fee.setUserTokenSync(client, {
+        account: senderRoot,
+        feeToken: Tempo.addressLookup.pathUsd,
+        token: Tempo.addressLookup.pathUsd,
+      })
+    }
+  }, 20_000) // 20 seconds
+
   test('sends tip with custom amount', async () => {
     await connectTipAccounts()
 

@@ -1996,6 +1996,9 @@ async function submitTipBatch(
         ],
         calls,
         chain: Tempo.getChain(input.workspace.chain_id),
+        // Fees go in the tip's token, OUSD by default, not the account's preferred fee token, such
+        // as USDC.e, which the sponsor refuses.
+        feeToken: input.tokenAddress as Address.Address,
         keyAuthorization: input.authorizationUsedAt ? undefined : input.keyAuthorization,
         nonceKey: 'expiring' as const,
       }
@@ -2006,13 +2009,7 @@ async function submitTipBatch(
             : null
           : true
       if (!feePayer)
-        return [
-          await sendTransactionSync(client, {
-            ...parameters,
-            feeToken: input.tokenAddress as Address.Address,
-          } as never),
-          'sender' as const,
-        ] as const
+        return [await sendTransactionSync(client, parameters as never), 'sender' as const] as const
 
       try {
         return [
@@ -2026,13 +2023,7 @@ async function submitTipBatch(
         if (!isInsufficientFundsError(error) && !isTempoSponsorError(error)) throw error
         // Logs why the sender pays, such as a relay rejection, which the tip message omits.
         console.warn('Tempo fee sponsor failed; sender pays the fee.', error)
-        return [
-          await sendTransactionSync(client, {
-            ...parameters,
-            feeToken: input.tokenAddress as Address.Address,
-          } as never),
-          'sender' as const,
-        ] as const
+        return [await sendTransactionSync(client, parameters as never), 'sender' as const] as const
       }
     })()
     if (!receipt.transactionHash) throw new Error('Tempo transaction did not return a hash.')
