@@ -1,5 +1,6 @@
 import serverEntry from '@tanstack/react-start/server-entry'
 import { Kv as AccountsKv } from 'accounts/server'
+import { DurableObject } from 'cloudflare:workers'
 import { api } from '#/api.ts'
 import * as Chat from '#/chat.ts'
 import { closeExpired } from '#/crons/close.ts'
@@ -87,3 +88,6 @@ declare module '@tanstack/react-router' {
 
 export { TipbotChatStateDO } from '#/objects/chatState.ts'
 export class NonceStorage extends AccountsKv.NonceStorage {}
+// Bound only in preview Workers, whose builds must export it. #121 replaces it with Tempo ID's
+// session store.
+export class TempoIdSessions extends DurableObject {}
