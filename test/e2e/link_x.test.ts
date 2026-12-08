@@ -38,9 +38,14 @@ test('visitor connects X with OAuth after Tempo ID approves the access key', asy
 
 test('visitor posts the proof tweet, and the page connects once X shows it', async ({
   app,
+  browser,
   db,
   page,
 }) => {
+  // The proof page shows the tweet only to the Tempo ID session of the challenge's wallet.
+  await app.tempoId.signIn(page)
+  await page.goto(app.url('/api/auth/start'))
+  const walletAddress = await page.getByRole('link', { name: /^0x[0-9a-fA-F]{40}$/ }).textContent()
   const challengeId = crypto.randomUUID()
   const proof = `tb1_${crypto.randomUUID()}`
   const accessKey = AccessKey.generate()
@@ -66,9 +71,17 @@ test('visitor posts the proof tweet, and the page connects once X shows it', asy
       tweet_id: null,
       updated_at: now.toISOString(),
       used_at: null,
-      wallet_address: '0x0000000000000000000000000000000000000001',
+      wallet_address: walletAddress!,
     })
     .execute()
+
+  // Anyone else who opens the link, such as the X user it was sent to, sees no tweet to post.
+  const other = await browser.newPage()
+  await other.goto(app.url({ search: { challenge: challengeId, proof }, to: '/link/x' }))
+  await expect(other.getByText('This proof tweet expired. Start again.')).toBeVisible()
+  await expect(other.getByText(proof)).toBeHidden()
+  await other.close()
+
   // X's search is outside the suite, so the first check finds no tweet, and the next one finds it.
   let checks = 0
   await page.route('**/api/link/twitter/verify', async (route) => {

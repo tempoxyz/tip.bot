@@ -357,14 +357,19 @@ export async function createProof(
 
 /**
  * Returns the proof tweet of a challenge that `createProof` prepared, for the page that the Tempo ID
- * callback returns to. Returns `undefined` for an unknown, used, or expired challenge, or another
- * proof.
+ * callback returns to. Returns `undefined` for an unknown, used, or expired challenge, another
+ * proof, or a viewer other than the challenge's wallet, so a shared link cannot ask someone else to
+ * link their X account to that wallet.
  */
-export async function getProof(env: Env, input: { challengeId: string; proof: string }) {
+export async function getProof(
+  env: Env,
+  input: { challengeId: string; proof: string; viewerAddress: string | undefined },
+) {
+  if (!input.viewerAddress) return undefined
   const db = DB.create(env.DB)
   const challenge = await db
     .selectFrom('provider_link_challenge')
-    .select(['expected_provider_handle', 'expires_at', 'proof_hash', 'used_at'])
+    .select(['expected_provider_handle', 'expires_at', 'proof_hash', 'used_at', 'wallet_address'])
     .where('id', '=', input.challengeId)
     .where('provider', '=', 'twitter')
     .executeTakeFirst()
@@ -372,6 +377,13 @@ export async function getProof(env: Env, input: { challengeId: string; proof: st
     return undefined
   if (!challenge.proof_hash || !challenge.expected_provider_handle) return undefined
   if ((await AccountLink.hashToken(env, input.proof)) !== challenge.proof_hash) return undefined
+  if (
+    !Address.isEqual(
+      input.viewerAddress as Address.Address,
+      challenge.wallet_address as Address.Address,
+    )
+  )
+    return undefined
   const username = challenge.expected_provider_handle.replace(/^@/, '')
   return { ...formatProofTweet(env, input.proof), username }
 }

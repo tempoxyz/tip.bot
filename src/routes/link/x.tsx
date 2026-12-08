@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
+import { getRequest } from '@tanstack/react-start/server'
 import * as React from 'react'
 import * as z from 'zod/mini'
 import { tipbotImagePath } from '#/lib/app.ts'
@@ -319,8 +320,12 @@ const getProofData = createServerFn({ method: 'GET' })
   .validator(z.object({ challengeId: z.string(), proof: z.string() }))
   .handler(async ({ data }) => {
     const { env } = await import('cloudflare:workers')
+    const TempoId = await import('#/lib/tempoId.ts')
     const Twitter = await import('#/lib/twitter.ts')
-    const proof = await Twitter.getProof(env, data)
+    const proof = await Twitter.getProof(env, {
+      ...data,
+      viewerAddress: await TempoId.getAddress(env, getRequest()),
+    })
     return proof ? { ...proof, challengeId: data.challengeId, proof: data.proof } : null
   })
 
