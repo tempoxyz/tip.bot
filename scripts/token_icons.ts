@@ -36,6 +36,25 @@ try {
         svgPath,
         '-resize',
         '64x64',
+        // pathUSD's logo is square; crop it to a circle to match the other icons
+        ...(token.symbol === 'pathUSD'
+          ? [
+              '-alpha',
+              'set',
+              '(',
+              '-size',
+              '64x64',
+              'xc:none',
+              '-fill',
+              'white',
+              '-draw',
+              'circle 31.5,31.5 31.5,0',
+              ')',
+              '-compose',
+              'DstIn',
+              '-composite',
+            ]
+          : []),
         // Drop timestamps so reruns produce identical files
         '-strip',
         join(outputDir, file),
