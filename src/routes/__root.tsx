@@ -15,6 +15,7 @@ export const Route = createRootRoute({
       links: [
         { href: '/tipbot-app-icon.png', rel: 'apple-touch-icon' },
         { href: tipbotImagePath, rel: 'icon', type: 'image/png' },
+        { href: '/api/auth/manifest.webmanifest', rel: 'manifest' },
       ],
       meta: [
         { charSet: 'utf-8' },

@@ -27,6 +27,15 @@ export const api = new Hono<AppEnv>()
     c.set('db', DB.create(c.env.DB))
     await next()
   })
+  // The web app manifest that the root page links. Tempo ID reads its redirect URIs for an app whose
+  // client ID is its origin, such as a preview.
+  .get('/api/auth/manifest.webmanifest', (c) =>
+    c.json(
+      { name: 'Tipbot', redirect_uris: [new URL('/api/auth/callback', c.req.url).toString()] },
+      200,
+      { 'content-type': 'application/manifest+json' },
+    ),
+  )
   .get('/api/auth/start', async (c) =>
     c.redirect(await TempoId.start(c, { intent: { kind: 'dash' } }), 302),
   )

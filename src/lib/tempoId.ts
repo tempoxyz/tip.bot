@@ -12,7 +12,8 @@ import * as DB from '#db/client.ts'
 // Holds each Tempo ID session in its own Durable Object, so concurrent requests of a session share
 // one refresh, and the refresh token and access key never reach the browser.
 export const Sessions = DurableObject.sessions((env: Env) => ({
-  clientSecret: env.TEMPO_ID_CLIENT_SECRET,
+  // A preview signs in as its own app, whose client ID is its origin, with no client secret.
+  clientSecret: URL.canParse(env.TEMPO_ID_CLIENT_ID) ? undefined : env.TEMPO_ID_CLIENT_SECRET,
   url: env.TEMPO_ID_URL,
 }))
 
@@ -40,7 +41,8 @@ export type Intent = z.infer<typeof intentSchema>
 export function create(env: Env) {
   return Accounts.create({
     clientId: env.TEMPO_ID_CLIENT_ID,
-    clientSecret: env.TEMPO_ID_CLIENT_SECRET,
+    // A preview signs in as its own app, whose client ID is its origin, with no client secret.
+    clientSecret: URL.canParse(env.TEMPO_ID_CLIENT_ID) ? undefined : env.TEMPO_ID_CLIENT_SECRET,
     plugins: [backend({ sessions: Sessions_.durableObject(env.TEMPO_ID_SESSIONS) })],
     url: env.TEMPO_ID_URL,
   })
