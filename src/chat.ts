@@ -1,4 +1,5 @@
 import * as DB from '#db/client.ts'
+import * as Schema from '#db/schemas.gen.ts'
 import type { DB as DB_gen } from '#db/types.gen.ts'
 import * as AccountLink from '#/lib/accountLink.ts'
 import * as AccessKey from '#/lib/accessKey.ts'
@@ -2381,9 +2382,10 @@ const handlers = {
             ok: false,
           }) satisfies Tip.TipResult,
       )
-      // Only receipts use token emoji; the connect prompt and error replies must not wait on
+      // Only receipts use token emoji; the connect prompt and other replies must not wait on
       // emoji.list, which is slow in workspaces with many custom emoji.
-      if (result.ok) await tokenEmojiNames
+      if (result.ok || ('transactionHash' in result && result.transactionHash))
+        await tokenEmojiNames
 
       if (result.ok && 'recipients' in result) {
         await postTipResult(event, ctx, result, {
@@ -6057,7 +6059,10 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
         }),
       )
       return z.parse(
-        z.object({ account_id: z.string().nullable(), id: z.string() }),
+        z.object({
+          account_id: Schema.provider_identity.shape.account_id,
+          id: Schema.member.shape.id,
+        }),
         results[2]?.results[0],
       )
     })(),
