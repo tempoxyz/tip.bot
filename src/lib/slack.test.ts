@@ -116,3 +116,34 @@ test('uses workspace token emoji and falls back to icons for the rest', () => {
     { elements: [{ text: 'Paid $3 :tipbot_ousd:', type: 'mrkdwn' }], type: 'context' },
   ])
 })
+
+test('names the default token only when the workspace has its emoji', () => {
+  const emojiNames = new Set(['tipbot_ousd'])
+  const amount = (symbol: string, isDefaultToken: boolean, names: ReadonlySet<string>) =>
+    Slack.formatTokenAmount({ amount: '0.001', currency: 'USD', isDefaultToken, symbol }, names)
+
+  expect(amount('OUSD', true, emojiNames)).toBe('$0.001 OUSD')
+  expect(amount('OUSD', true, new Set())).toBe('$0.001')
+  expect(amount('pathUSD', true, emojiNames)).toBe('$0.001')
+  expect(amount('pathUSD', false, new Set())).toBe('$0.001 pathUSD')
+  expect(
+    Slack.withTokenIcons(
+      [
+        {
+          text: {
+            text: `<@U1> sent <@U2> ${amount('OUSD', true, emojiNames)} for test`,
+            type: 'mrkdwn',
+          },
+          type: 'section',
+        },
+      ],
+      'tip.bot',
+      emojiNames,
+    ),
+  ).toEqual([
+    {
+      text: { text: '<@U1> sent <@U2> $0.001 :tipbot_ousd: for test', type: 'mrkdwn' },
+      type: 'section',
+    },
+  ])
+})
