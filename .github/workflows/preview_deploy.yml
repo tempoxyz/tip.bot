@@ -37,8 +37,6 @@ on:
         required: true
       SLACK_CONFIG_ACCESS_TOKEN:
         required: false
-      SLACK_CONFIG_REFRESH_TOKEN:
-        required: false
       TEMPO_API_KEY:
         required: true
 
@@ -133,13 +131,6 @@ jobs:
       # names, and Slack manifests with a URL off this preview's host.
       - name: Check preview
         run: node --experimental-strip-types scripts/preview-artifact.ts check "$RUNNER_TEMP/preview"
-
-      - name: Setup Slack config token
-        id: slack_token
-        uses: $/.github/actions/setup-slack-config-token
-        with:
-          slack-config-refresh-token: ${{ secrets.SLACK_CONFIG_REFRESH_TOKEN }}
-          slack-config-access-token: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
 
       # Only this workflow's own comment holds the state: anyone can comment on
       # a pull request of this public repository.
@@ -290,7 +281,7 @@ jobs:
         env:
           APP_ID: ${{ steps.state.outputs.slack_app_id }}
           STATE_KEY: ${{ secrets.SECRET_KEY }}
-          SLACK_CONFIG_ACCESS_TOKEN: ${{ steps.slack_token.outputs.token }}
+          SLACK_CONFIG_ACCESS_TOKEN: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
           METHOD="apps.manifest.update"
@@ -502,7 +493,7 @@ jobs:
         if: steps.slack.outputs.created == 'true'
         env:
           APP_ID: ${{ steps.slack.outputs.app_id }}
-          SLACK_CONFIG_ACCESS_TOKEN: ${{ steps.slack_token.outputs.token }}
+          SLACK_CONFIG_ACCESS_TOKEN: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
         run: |
           BODY=$(jq -nc --rawfile manifest "$RUNNER_TEMP"/preview/slack-manifest.json --arg app_id "$APP_ID" '{app_id: $app_id, manifest: $manifest}')
           for attempt in 1 2 3; do
@@ -524,7 +515,7 @@ jobs:
       - name: Set Slack preview icon
         env:
           APP_ID: ${{ steps.slack.outputs.app_id }}
-          SLACK_CONFIG_ACCESS_TOKEN: ${{ steps.slack_token.outputs.token }}
+          SLACK_CONFIG_ACCESS_TOKEN: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
         run: |
           for attempt in 1 2 3 4 5 6; do
             RESPONSE=$(curl -fsS -X POST https://slack.com/api/apps.icon.set \
