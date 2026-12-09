@@ -66,9 +66,11 @@ export default defineConfig({
   environments: {
     ssr: {
       build: {
+        // Minify so the server's modules fit the deploy broker's limits: it rejected 8.8 MB of modules with "Worker modules exceed policy limits" and accepted 6.9 MB.
+        minify: true,
         rollupOptions: {
-          // One server module: the deploy broker rejects tip.bot's split server build with "Worker modules exceed policy limits".
-          output: { inlineDynamicImports: true },
+          // One vendor chunk keeps the module count under the 48 extra modules the broker last accepted.
+          output: { codeSplitting: { groups: [{ name: 'vendor', test: /node_modules/ }] } },
           // Turn CommonJS requires of Node builtins into imports, since a Worker has no require. The Cloudflare plugin does this too, but tip.bot's build since #121 leaves them as runtime requires that throw at startup.
           plugins: [
             esmExternalRequirePlugin({
