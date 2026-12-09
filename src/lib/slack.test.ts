@@ -126,6 +126,13 @@ test('names the default token only when the workspace has its emoji', () => {
   expect(amount('OUSD', true, new Set())).toBe('$0.001')
   expect(amount('pathUSD', true, emojiNames)).toBe('$0.001')
   expect(amount('pathUSD', false, new Set())).toBe('$0.001 pathUSD')
+  expect(Slack.withTokenEmoji(`${amount('OUSD', true, emojiNames)} each`, emojiNames)).toBe(
+    '$0.001 :tipbot_ousd: each',
+  )
+  expect(Slack.withTokenEmoji(amount('pathUSD', false, emojiNames), emojiNames)).toBe(
+    '$0.001 pathUSD',
+  )
+  expect(Slack.tokenEmoji('PathUSD', new Set(['tipbot_pathusd']))).toBe(':tipbot_pathusd:')
   expect(
     Slack.withTokenIcons(
       [
