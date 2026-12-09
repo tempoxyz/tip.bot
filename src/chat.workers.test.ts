@@ -1223,6 +1223,104 @@ describe('/tip @account', () => {
     expect(tips).toHaveLength(1)
   }, 20_000) // 20 seconds
 
+  test('sends one payment for concurrent requests with the same idempotency key', async () => {
+    await connectTipAccounts()
+    const idempotencyKey = `command:${providerId}:concurrent`
+    const request = () =>
+      Tip.handleTipRequest(env, {
+        idempotencyKey,
+        memo: null,
+        provider: 'slack',
+        providerChannelId: Constants.slack.channelId,
+        providerId,
+        recipientProviderUserId: Constants.slack.memberUserId,
+        senderProviderUserId: Constants.slack.adminUserId,
+      })
+
+    const results = await Promise.all([request(), request()])
+    const batches = await db
+      .selectFrom('tip_batch')
+      .select('status')
+      .where('idempotency_key', '=', idempotencyKey)
+      .execute()
+    const tips = await db
+      .selectFrom('tip')
+      .select('confirmed_at')
+      .where('idempotency_key', '=', idempotencyKey)
+      .execute()
+
+    expect(results.filter((result) => result.ok && result.status === 'sent')).toHaveLength(1)
+    expect(results.filter((result) => !result.ok && result.code === 'pending')).toHaveLength(1)
+    expect(batches).toEqual([{ status: 'confirmed' }])
+    expect(tips).toEqual([{ confirmed_at: expect.any(String) }])
+  }, 20_000) // 20 seconds
+
+  test('queues one pending tip when a queued tip is repeated', async () => {
+    const triggerId = 'trigger-repeated-queued-tip'
+    const connected = await connectTipAccounts({ recipient: false })
+
+    await postSlashCommand(`<@${Constants.slack.memberUserId}>`, { triggerId })
+    await postSlashCommand(`<@${Constants.slack.memberUserId}>`, { triggerId })
+    const pendingTips = await db
+      .selectFrom('pending_tip')
+      .select(['idempotency_key', 'status'])
+      .where('sender_member_id', '=', connected.senderMember.id)
+      .execute()
+
+    expect(pendingTips).toEqual([
+      { idempotency_key: `command:${providerId}:${triggerId}`, status: 'pending' },
+    ])
+  })
+
+  test('writes no batch when a group tip row fails to insert', async () => {
+    const triggerId = 'trigger-partial-batch-insert'
+    const accounts = await connectTipAccounts()
+    const secondRecipientAccount = await findOrCreateAccount(
+      Account.fromSecp256k1('0x2222222222222222222222222222222222222222222222222222222222222222')
+        .address,
+    )
+    const secondRecipientMember = await insertMember({
+      account_id: secondRecipientAccount.id,
+      provider_user_id: unconnectedProviderUserId,
+      workspace_id: accounts.workspace.id,
+    })
+    const idempotencyKey = `command:${providerId}:${triggerId}`
+    // Takes the second recipient's tip key, so the batch's tip insert fails after the
+    // tip_batch insert in the same D1 batch.
+    await factory.tip.insert({
+      chain_id: Tempo.chainLookup.localnet,
+      idempotency_key: `${idempotencyKey}:${unconnectedProviderUserId}`,
+      recipient_id: secondRecipientAccount.id,
+      recipient_member_id: secondRecipientMember.id,
+      sender_id: accounts.senderAccount.id,
+      sender_member_id: accounts.senderMember.id,
+      workspace_id: accounts.workspace.id,
+    })
+
+    const response = await postSlashCommand(
+      `<@${Constants.slack.memberUserId}> <@${unconnectedProviderUserId}> $0.002 for team`,
+      { triggerId },
+    )
+    const batches = await db
+      .selectFrom('tip_batch')
+      .select('id')
+      .where('idempotency_key', '=', idempotencyKey)
+      .execute()
+    const tips = await db
+      .selectFrom('tip')
+      .select('idempotency_key')
+      .where('idempotency_key', 'in', [
+        `${idempotencyKey}:${Constants.slack.memberUserId}`,
+        `${idempotencyKey}:${unconnectedProviderUserId}`,
+      ])
+      .execute()
+
+    expect(response.status).toBe(200)
+    expect(batches).toEqual([])
+    expect(tips).toEqual([{ idempotency_key: `${idempotencyKey}:${unconnectedProviderUserId}` }])
+    await expectSlackMessageNotContaining('Receipt')
+  }, 20_000) // 20 seconds
+
   test('denies self-tip', async () => {
     const response = await postSlashCommand(`<@${Constants.slack.adminUserId}>`)
 
