@@ -1344,6 +1344,48 @@ describe('/tip @account', () => {
     expect(link).toEqual(expect.schemaMatching(Schema.account_link_token))
   })
 
+  test('shows connect action without waiting on emoji.list', async () => {
+    // A bot token no other test uses, so the token emoji cache misses and emoji.list runs.
+    await Chat.getSlack().setInstallation(providerId, {
+      botToken: 'admin',
+      botUserId: Constants.slack.botUserId,
+      teamName: Constants.slack.teamName,
+    })
+    const fetchOriginal = globalThis.fetch
+    let releaseEmojiList = () => {}
+    const emojiList = new Promise<Response>((resolve) => {
+      releaseEmojiList = () => resolve(Response.json({ emoji: {}, ok: true }))
+    })
+    let emojiListCalled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/emoji.list')) {
+        emojiListCalled = true
+        return emojiList
+      }
+      return fetchOriginal(input, init)
+    })
+
+    const response = await client.api.chat.slack.$post(
+      {},
+      await createSlashCommandRequestInit(`<@${Constants.slack.memberUserId}>`),
+    )
+
+    expect(response.status).toBe(200)
+    await expect
+      .poll(
+        async () =>
+          (
+            await slack.conversations.history({ channel: Constants.slack.channelId })
+          ).messages?.some((message) => message.text?.includes('Link expires in 10 minutes.')),
+        { timeout: 5_000 }, // 5 seconds
+      )
+      .toBe(true)
+    expect(emojiListCalled).toBe(true)
+    releaseEmojiList()
+    await drainWaitUntil()
+  })
+
   test('handles recipient not connected', async () => {
     await connectTipAccounts({ recipient: false })
 
