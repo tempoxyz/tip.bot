@@ -3017,12 +3017,18 @@ async function resolveSlackConnectRecipient(
       })
     }),
   )
+  // Asks in the same order as before, so the last workspace's answer still wins:
+  // ctx.provider.id, then ctx.channelProviderId, then the shared teams.
+  const infoByTeamId = new Map(teamIdsToAsk.map((teamId, index) => [teamId, infos[index]]))
   let resolvedUnconnectedRecipient: Tip.TipRecipientInput | null = null
-  const candidates = teamIdsToAsk.map((providerWorkspaceId) => ({
-    providerUserId: recipient.recipientProviderUserId,
-    providerWorkspaceId,
-  }))
-  for (const info of infos) {
+  const candidates = new Map(
+    teamIdsToAsk.map((providerWorkspaceId) => [
+      `${providerWorkspaceId}:${recipient.recipientProviderUserId}`,
+      { providerUserId: recipient.recipientProviderUserId, providerWorkspaceId },
+    ]),
+  )
+  for (const tokenTeamId of [...teamIds, ctx.channelProviderId, ctx.provider.id]) {
+    const info = tokenTeamId === undefined ? null : infoByTeamId.get(tokenTeamId)
     if (!info?.id || !info.team_id) continue
     if (options.allowUnconnected)
       resolvedUnconnectedRecipient = {
@@ -3030,33 +3036,51 @@ async function resolveSlackConnectRecipient(
         recipientProviderUserId: info.id,
         recipientProviderWorkspaceId: info.team_id,
       }
-    candidates.push({ providerUserId: info.id, providerWorkspaceId: info.team_id })
+    candidates.set(`${info.team_id}:${info.id}`, {
+      providerUserId: info.id,
+      providerWorkspaceId: info.team_id,
+    })
   }
 
+  // D1 binds at most 100 parameters per query and each candidate binds 2, so channels shared with
+  // many workspaces query in chunks.
+  const candidateList = [...candidates.values()]
   const matches = (
-    await ctx.db
-      .selectFrom('member')
-      .innerJoin('workspace', 'workspace.id', 'member.workspace_id')
-      .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
-      .innerJoin('account', 'account.id', 'provider_identity.account_id')
-      .select(['member.provider_user_id', 'provider_identity.account_id', 'workspace.provider_id'])
-      .where('workspace.provider', '=', 'slack')
-      .where((eb) =>
-        eb.or(
-          candidates.map((candidate) =>
-            eb.and([
-              eb('workspace.provider_id', '=', candidate.providerWorkspaceId),
-              eb('member.provider_user_id', '=', candidate.providerUserId),
-            ]),
-          ),
-        ),
-      )
-      .execute()
-  ).map((row) => ({
-    accountId: row.account_id,
-    providerUserId: row.provider_user_id,
-    providerWorkspaceId: row.provider_id,
-  }))
+    await Promise.all(
+      Array.from({ length: Math.ceil(candidateList.length / 49) }, (_, index) =>
+        ctx.db
+          .selectFrom('member')
+          .innerJoin('workspace', 'workspace.id', 'member.workspace_id')
+          .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
+          .innerJoin('account', 'account.id', 'provider_identity.account_id')
+          .select([
+            'member.provider_user_id',
+            'provider_identity.account_id',
+            'workspace.provider_id',
+          ])
+          .where('workspace.provider', '=', 'slack')
+          .where((eb) =>
+            eb.or(
+              candidateList
+                .slice(index * 49, index * 49 + 49)
+                .map((candidate) =>
+                  eb.and([
+                    eb('workspace.provider_id', '=', candidate.providerWorkspaceId),
+                    eb('member.provider_user_id', '=', candidate.providerUserId),
+                  ]),
+                ),
+            ),
+          )
+          .execute(),
+      ),
+    )
+  )
+    .flat()
+    .map((row) => ({
+      accountId: row.account_id,
+      providerUserId: row.provider_user_id,
+      providerWorkspaceId: row.provider_id,
+    }))
   if (matches.length > 1)
     return {
       message: `Payment not sent. <@${recipient.recipientProviderUserId}> could not be resolved safely across Slack workspaces.`,
