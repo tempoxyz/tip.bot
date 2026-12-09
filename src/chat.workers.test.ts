@@ -1342,6 +1342,11 @@ describe('/tip @account', () => {
     expect(response.status).toBe(200)
     await expectSlackMessage('Link expires in 10 minutes.')
     expect(link).toEqual(expect.schemaMatching(Schema.account_link_token))
+    // The link carries the tip, which the connect sends.
+    expect(JSON.parse(link.pending_tip ?? 'null')).toMatchObject({
+      recipients: [{ recipientProviderUserId: Constants.slack.memberUserId }],
+      senderProviderUserId: Constants.slack.adminUserId,
+    })
   })
 
   test('shows connect action without waiting on emoji.list', async () => {

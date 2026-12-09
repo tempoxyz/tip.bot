@@ -1725,6 +1725,75 @@ describe('/api/account/link/:token', () => {
     await expectSlackMessage(channelId, 'React with :bell: `:bell:` (2) to tip a message.')
   })
 
+  test('sends the tip that prompted the connect once the sender connects', async () => {
+    const providerId = `T${Nanoid.generate()}`
+    await Chat.getChat().initialize()
+    await Chat.getSlack().setInstallation(providerId, {
+      botToken: Constants.slack.botToken,
+      botUserId: Constants.slack.botUserId,
+      teamName: Constants.slack.teamName,
+    })
+    const workspace = await factory.workspace.insert({
+      chain_id: Tempo.chainLookup.localnet,
+      provider_id: providerId,
+    })
+    const senderRoot = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey)
+    const recipientRoot = Account.fromSecp256k1(Constants.tip.recipientRootPrivateKey)
+    await insertMember({
+      account_id: (await findOrCreateAccount(recipientRoot.address)).id,
+      provider_user_id: Constants.slack.memberUserId,
+      workspace_id: workspace.id,
+    })
+    const pending = await createPendingAccountLink({
+      providerUserId: Constants.slack.adminUserId,
+      workspaceId: workspace.id,
+    })
+    const idempotencyKey = `command:${providerId}:${Nanoid.generate()}`
+    const memo = `connect-${Nanoid.generate()}`
+    await db
+      .updateTable('account_link_token')
+      .set({
+        pending_tip: JSON.stringify({
+          amount: 1,
+          idempotencyKey,
+          memo,
+          providerChannelId: `slack:${apiChannelId}`,
+          providerId,
+          recipients: [{ recipientProviderUserId: Constants.slack.memberUserId }],
+          senderProviderUserId: Constants.slack.adminUserId,
+          source: 'command',
+          workspaceProviderId: providerId,
+        } satisfies Chat.PendingSlackTip),
+      })
+      .where('id', '=', pending.link.id)
+      .execute()
+    const keyAuthorization = await signKeyAuthorization(senderRoot, pending)
+
+    const response = await client.api.account.link[':token'].$post({
+      json: { address: senderRoot.address, keyAuthorization },
+      param: { token: pending.token },
+    })
+    await Promise.all(waitUntil)
+    const link = await db
+      .selectFrom('account_link_token')
+      .select('pending_tip')
+      .where('id', '=', pending.link.id)
+      .executeTakeFirstOrThrow()
+    const batches = await db
+      .selectFrom('tip_batch')
+      .select('transaction_hash')
+      .where('idempotency_key', '=', idempotencyKey)
+      .execute()
+
+    expect(response.status).toBe(200)
+    expect(link.pending_tip).toBeNull()
+    expect(batches).toHaveLength(1)
+    expect(batches[0]?.transaction_hash).toBeTruthy()
+    await expectSlackMessage(apiChannelId, memo)
+    // Later tests expect the shared funded sender to hold no access key.
+    await db.deleteFrom('access_key').where('address', '=', pending.accessKey.address).execute()
+  }, 20_000) // 20 seconds
+
   test('rejects token reuse', async () => {
     const pending = await createPendingAccountLink()
     const root = Account.fromSecp256k1(Secp256k1.randomPrivateKey())
