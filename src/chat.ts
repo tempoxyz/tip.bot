@@ -2391,6 +2391,7 @@ const handlers = {
         await postTipResult(event, ctx, result, {
           skippedRecipients: plan.skippedRecipients,
           threadTs: options.threadTs,
+          tokenEmojiNames: (await tokenEmojiNames) ?? new Set(),
           usergroupId: plan.usergroupId,
           usergroupLabel: plan.usergroupLabel,
         })
@@ -2409,7 +2410,7 @@ const handlers = {
         await postSlackReceiptMessage(
           event,
           ctx,
-          `${event.channel.mentionUser(result.senderProviderUserId)} ${result.memo ? 'sent' : 'tipped'} ${event.channel.mentionUser(result.recipientProviderUserId)} ${result.isDefaultToken ? formatCurrencyAmount(result.amount, result.tokenCurrency) : formatTipAmount(result.amount, result.tokenCurrency, result.tokenSymbol)}${result.memo ? ` for ${result.memo}` : ''}.`,
+          `${event.channel.mentionUser(result.senderProviderUserId)} ${result.memo ? 'sent' : 'tipped'} ${event.channel.mentionUser(result.recipientProviderUserId)} ${Slack.formatTokenAmount({ amount: result.amount, currency: result.tokenCurrency, isDefaultToken: result.isDefaultToken, symbol: result.tokenSymbol }, (await tokenEmojiNames) ?? new Set())}${result.memo ? ` for ${result.memo}` : ''}.`,
           result.chainId,
           result.transactionHash,
           undefined,
@@ -4812,13 +4813,16 @@ async function postTipRaffleReceiptMessage(
     .executeTakeFirst()
   if (existing) return
 
-  const amount = options.receipt.isDefaultToken
-    ? formatCurrencyAmount(options.receipt.amount, options.receipt.tokenCurrency)
-    : formatTipAmount(
-        options.receipt.amount,
-        options.receipt.tokenCurrency,
-        options.receipt.tokenSymbol,
-      )
+  const installation = await getSlack().getInstallation(options.providerId)
+  const amount = Slack.formatTokenAmount(
+    {
+      amount: options.receipt.amount,
+      currency: options.receipt.tokenCurrency,
+      isDefaultToken: options.receipt.isDefaultToken,
+      symbol: options.receipt.tokenSymbol,
+    },
+    installation ? await getTokenEmojiNames(installation.botToken) : new Set(),
+  )
   await postSlackReceiptMessage(
     {
       channel: getChat().channel(`slack:${options.channelId}`),
@@ -6253,6 +6257,7 @@ async function postTipResult(
   options: {
     skippedRecipients?: Tip.TipSkippedRecipient[]
     threadTs?: string
+    tokenEmojiNames?: ReadonlySet<string>
     usergroupId?: string
     usergroupLabel?: string
   } = {},
@@ -6287,9 +6292,20 @@ async function postTipResult(
     return
   }
   if (result.status === 'sent') {
-    const amount = result.isDefaultToken
-      ? formatCurrencyAmount(result.amount, result.tokenCurrency)
-      : formatTipAmount(result.amount, result.tokenCurrency, result.tokenSymbol)
+    const amount = Slack.formatTokenAmount(
+      {
+        amount: result.amount,
+        currency: result.tokenCurrency,
+        isDefaultToken: result.isDefaultToken,
+        symbol: result.tokenSymbol,
+      },
+      options.tokenEmojiNames ??
+        (await getSlack()
+          .getInstallation(ctx.channelProviderId ?? ctx.provider.id)
+          .then((installation) =>
+            installation ? getTokenEmojiNames(installation.botToken) : new Set<string>(),
+          )),
+    )
     const skippedRecipients = result.skippedRecipients ?? options.skippedRecipients ?? []
     const skippedLines = skippedRecipients
       .slice(0, 10)
@@ -6373,9 +6389,15 @@ async function postQueuedTipResults(
       // pending_tip row keeps its own claim lifecycle.
       const first = groupedQueuedTips[0]
       if (!first) throw new Error('Expected queued tips.')
-      const amount = first.isDefaultToken
-        ? formatCurrencyAmount(first.amount, first.tokenCurrency)
-        : formatTipAmount(first.amount, first.tokenCurrency, first.tokenSymbol)
+      const amount = Slack.formatTokenAmount(
+        {
+          amount: first.amount,
+          currency: first.tokenCurrency,
+          isDefaultToken: first.isDefaultToken,
+          symbol: first.tokenSymbol,
+        },
+        await getTokenEmojiNames(installation.botToken),
+      )
       const text = [
         `${event.channel.mentionUser(first.senderProviderUserId)} queued ${groupedQueuedTips.length} accounts ${amount} each${first.memo ? ` for ${first.memo}` : ''}`,
         ...groupedQueuedTips.map(
@@ -6441,9 +6463,15 @@ async function postSlackQueuedTipMessage(
   const installation = await getSlack().getInstallation(ctx.channelProviderId ?? ctx.provider.id)
   if (!installation) throw new Error('Tibot app not installed for this workspace.')
 
-  const amount = result.isDefaultToken
-    ? formatCurrencyAmount(result.amount, result.tokenCurrency)
-    : formatTipAmount(result.amount, result.tokenCurrency, result.tokenSymbol)
+  const amount = Slack.formatTokenAmount(
+    {
+      amount: result.amount,
+      currency: result.tokenCurrency,
+      isDefaultToken: result.isDefaultToken,
+      symbol: result.tokenSymbol,
+    },
+    await getTokenEmojiNames(installation.botToken),
+  )
   const text =
     result.source === 'reaction'
       ? `${options.mentionUser(result.senderProviderUserId)} queued a tip for ${options.mentionUser(result.recipientProviderUserId)}`
@@ -7066,18 +7094,21 @@ export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.Pend
     .select('default_token_address')
     .where('id', '=', result.pendingTip.workspace_id)
     .executeTakeFirst()
-  const amount = Address.isEqual(
-    Address.checksum(result.pendingTip.token_address),
-    Address.checksum(
-      workspace?.default_token_address ?? Tempo.getDefaultTokenAddress(result.pendingTip.chain_id),
-    ),
+  const amount = Slack.formatTokenAmount(
+    {
+      amount: formatAmount(result.pendingTip.amount),
+      currency: tokenMetadata.currency,
+      isDefaultToken: Address.isEqual(
+        Address.checksum(result.pendingTip.token_address),
+        Address.checksum(
+          workspace?.default_token_address ??
+            Tempo.getDefaultTokenAddress(result.pendingTip.chain_id),
+        ),
+      ),
+      symbol: tokenMetadata.symbol,
+    },
+    await getTokenEmojiNames(installation.botToken),
   )
-    ? formatCurrencyAmount(formatAmount(result.pendingTip.amount), tokenMetadata.currency)
-    : formatTipAmount(
-        formatAmount(result.pendingTip.amount),
-        tokenMetadata.currency,
-        tokenMetadata.symbol,
-      )
   const originalText =
     result.pendingTip.source === 'reaction'
       ? `<@${result.pendingTip.sender_provider_user_id}> queued a tip for <@${result.pendingTip.recipient_provider_user_id}>`
@@ -7540,7 +7571,7 @@ export async function fetchWithTokenIcons(
   return new Response(text, { headers: response.headers, status: response.status })
 }
 
-async function getTokenEmojiNames(botToken: string) {
+export async function getTokenEmojiNames(botToken: string) {
   const cached = tokenEmojiCache.get(botToken)
   if (cached && cached.expiresAt > Date.now()) return cached.emojiNames
   const emojiNames = await (async () => {

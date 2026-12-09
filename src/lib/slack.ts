@@ -218,6 +218,23 @@ export const tokenIcons = [
 ].map((token) => ({ ...token, emoji: `tipbot_${token.file}` }))
 
 /**
+ * Formats a tip amount for a Slack message. Amounts in the workspace's default token leave out
+ * the token name (`$1`) unless the workspace added the token's `tipbot_*` emoji, which
+ * withTokenIcons then shows inline, so default-token lines never become small grey icon lines.
+ */
+export function formatTokenAmount(
+  input: { amount: string; currency: string; isDefaultToken: boolean; symbol: string },
+  emojiNames: ReadonlySet<string>,
+) {
+  const emoji = tokenIcons.find(
+    (token) => token.symbol.toLowerCase() === input.symbol.toLowerCase(),
+  )?.emoji
+  if (input.isDefaultToken && !(emoji && emojiNames.has(emoji)))
+    return formatCurrencyAmount(input.amount, input.currency)
+  return `${formatCurrencyAmount(input.amount, input.currency)} ${input.symbol}`
+}
+
+/**
  * Replaces token symbols shown after an amount (e.g. `$1 OUSD`) with token icons. Tokens whose
  * custom emoji (e.g. `:tipbot_ousd:`) the workspace added show inline at full size. For the rest,
  * Slack only renders inline images in context blocks, so each section line that still names a

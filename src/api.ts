@@ -5,7 +5,7 @@ import { z } from 'zod'
 import * as Chat from '#/chat.ts'
 import * as AccountLink from '#/lib/accountLink.ts'
 import { getPreviewReactionTipEmojis, getSlackBotDisplayName, getSlackCommand } from '#/lib/app.ts'
-import { formatAmount, formatCurrencyAmount, formatTipAmount } from '#/lib/format.ts'
+import { formatAmount } from '#/lib/format.ts'
 import * as hono from '#/lib/hono.ts'
 import * as Nanoid from '#/lib/nanoid.ts'
 import * as Slack from '#/lib/slack.ts'
@@ -1606,9 +1606,15 @@ async function confirmPayment(
           const installation = await Chat.getSlack().getInstallation(data.payload.providerId)
           if (!installation) return
 
-          const amount = result.isDefaultToken
-            ? formatCurrencyAmount(result.amount, result.tokenCurrency)
-            : formatTipAmount(result.amount, result.tokenCurrency, result.tokenSymbol)
+          const amount = Slack.formatTokenAmount(
+            {
+              amount: result.amount,
+              currency: result.tokenCurrency,
+              isDefaultToken: result.isDefaultToken,
+              symbol: result.tokenSymbol,
+            },
+            await Chat.getTokenEmojiNames(installation.botToken),
+          )
           const text =
             'recipients' in result
               ? `<@${result.senderProviderUserId}> ${result.memo ? 'sent' : 'tipped'} ${data.payload.groupId ? `<!subteam^${data.payload.groupId}${data.payload.groupLabel ? `|@${data.payload.groupLabel}` : ''}> ` : ''}${Chat.formatProviderUserMentionSummary(result.recipients.map((recipient) => recipient.recipientProviderUserId))} ${amount} each${result.memo ? ` for ${result.memo}` : ''}.\n${[
