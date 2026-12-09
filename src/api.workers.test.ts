@@ -1745,6 +1745,7 @@ describe('/api/account/link/:token', () => {
       workspace_id: workspace.id,
     })
     const pending = await createPendingAccountLink({
+      providerChannelId: apiChannelId,
       providerUserId: Constants.slack.adminUserId,
       workspaceId: workspace.id,
     })
@@ -1790,6 +1791,11 @@ describe('/api/account/link/:token', () => {
     expect(batches).toHaveLength(1)
     expect(batches[0]?.transaction_hash).toBeTruthy()
     await expectSlackMessage(apiChannelId, memo)
+    // The Connected card says the tip is sending, so the sender does not run the command again.
+    await expectSlackMessage(
+      apiChannelId,
+      `Sending your tip to <@${Constants.slack.memberUserId}>. Its receipt posts in the channel.`,
+    )
     // Later tests expect the shared funded sender to hold no access key.
     await db.deleteFrom('access_key').where('address', '=', pending.accessKey.address).execute()
   }, 20_000) // 20 seconds

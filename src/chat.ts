@@ -821,16 +821,18 @@ const actions = {
     )
   },
   async connect_cancel(event) {
-    // Cancel drops the tip the prompt carries, before the prompt goes, so a connect afterwards
-    // sends nothing.
-    await DB.create(env.DB)
-      .updateTable('account_link_token')
-      .set({ pending_tip: null })
-      .where('used_at', 'is', null)
-      .where('member_id', 'in', (eb) =>
-        eb.selectFrom('member').select('id').where('provider_user_id', '=', event.user.userId),
-      )
-      .execute()
+    // Cancel drops the tip its own prompt's link carries, before the prompt goes, so a connect
+    // afterwards sends nothing. Cancel on other messages has no link and drops no tip.
+    if (event.value)
+      await DB.create(env.DB)
+        .updateTable('account_link_token')
+        .set({ pending_tip: null })
+        .where('id', '=', event.value)
+        .where('used_at', 'is', null)
+        .where('member_id', 'in', (eb) =>
+          eb.selectFrom('member').select('id').where('provider_user_id', '=', event.user.userId),
+        )
+        .execute()
     await event.adapter.deleteMessage(event.threadId, event.messageId)
   },
   async confirm_cancel(event) {
@@ -2330,6 +2332,7 @@ const handlers = {
           amount: parsed.amount,
           idempotencyKey: options.idempotencyKey,
           memo: parsed.memo,
+          privateThreadTs: ctx.threadTs,
           providerChannelId: event.channel.id,
           providerId: ctx.channelProviderId ?? ctx.provider.id,
           providerThreadId: options.threadTs,
@@ -2536,6 +2539,9 @@ export type PendingSlackTip = {
   amount?: number
   idempotencyKey: string
   memo: string | null
+  // Thread for the sender's private replies. A top-level mention's tip receipt opens a public
+  // thread under the mention, but its private replies stay at channel level.
+  privateThreadTs?: string
   providerChannelId: string
   providerId: string
   providerThreadId?: string
@@ -5968,6 +5974,7 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
   const linkUrl = `https://${env.HOST}/api/account/link/${token}/start`
   const linkText = `${accountId ? 'Refresh Tipbot connection' : 'Connect to Tipbot'}: ${linkUrl}\n${linkDescription}`
   const linkExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString() // 10 minutes
+  const linkId = Nanoid.generate()
   const accessKeyExpiresAt = new Date(
     now.getTime() + AccountLink.reusableAccessKeyTtlMs,
   ).toISOString()
@@ -5987,7 +5994,7 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
         account_id: null,
         created_at: now.toISOString(),
         expires_at: linkExpiresAt,
-        id: Nanoid.generate(),
+        id: linkId,
         member_id: member.id,
         pending_tip: ctx.pendingTip ? JSON.stringify(ctx.pendingTip) : null,
         prompt_message_id: null,
@@ -6011,7 +6018,7 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
         children: [
           chat.Actions([
             chat.LinkButton({ label: linkButtonLabel, style: 'primary', url: linkUrl }),
-            chat.Button({ id: 'connect_cancel', label: 'Cancel' }),
+            chat.Button({ id: 'connect_cancel', label: 'Cancel', value: linkId }),
           ]),
           chat.CardText(`${linkDescription} ${linkUrl}`, { style: 'muted' }),
         ],
@@ -6289,7 +6296,7 @@ export async function sendConnectedSlackTip(pending: PendingSlackTip, user: chat
   await sendSlackTip(
     {
       channel: getChat().channel(pending.providerChannelId),
-      threadTs: pending.providerThreadId,
+      threadTs: pending.privateThreadTs,
       user,
     },
     {
@@ -6298,10 +6305,10 @@ export async function sendConnectedSlackTip(pending: PendingSlackTip, user: chat
       provider: { id: pending.workspaceProviderId ?? pending.providerId, type: 'slack' },
       settingsProviderId: pending.settingsProviderId,
       text: '',
-      threadTs: pending.providerThreadId,
+      threadTs: pending.privateThreadTs,
     },
     pending,
-    { mention: pending.source === 'mention' },
+    { insufficientFundsThreadTs: pending.privateThreadTs, mention: pending.source === 'mention' },
   )
 }
 

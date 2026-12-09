@@ -1348,30 +1348,45 @@ describe('/tip @account', () => {
       senderProviderUserId: Constants.slack.adminUserId,
     })
 
-    // Cancel drops the tip, so finishing the connect afterwards sends nothing.
-    const cancelResponse = await postSlackInteraction({
-      actions: [{ action_id: 'connect_cancel', type: 'button' }],
-      channel: { id: Constants.slack.channelId },
-      container: {
-        channel_id: Constants.slack.channelId,
-        is_ephemeral: true,
-        message_ts: '1700000000.000100',
-        type: 'message',
-      },
-      message: { ts: '1700000000.000100' },
-      team: { id: providerId },
-      trigger_id: 'connect-cancel-trigger',
-      type: 'block_actions',
-      user: { id: Constants.slack.adminUserId, name: Constants.slack.adminUserName },
-    })
-    const cancelled = await db
-      .selectFrom('account_link_token')
-      .select('pending_tip')
-      .where('id', '=', link.id)
-      .executeTakeFirstOrThrow()
+    const cancel = (value: string | undefined) =>
+      postSlackInteraction({
+        actions: [{ action_id: 'connect_cancel', type: 'button', value }],
+        channel: { id: Constants.slack.channelId },
+        container: {
+          channel_id: Constants.slack.channelId,
+          is_ephemeral: true,
+          message_ts: '1700000000.000100',
+          type: 'message',
+        },
+        message: { ts: '1700000000.000100' },
+        team: { id: providerId },
+        trigger_id: 'connect-cancel-trigger',
+        type: 'block_actions',
+        user: { id: Constants.slack.adminUserId, name: Constants.slack.adminUserName },
+      })
+    const pendingTip = async () =>
+      (
+        await db
+          .selectFrom('account_link_token')
+          .select('pending_tip')
+          .where('id', '=', link.id)
+          .executeTakeFirstOrThrow()
+      ).pending_tip
 
-    expect(cancelResponse.status).toBe(200)
-    expect(cancelled.pending_tip).toBeNull()
+    // The prompt's Cancel names its link.
+    const history = await slack.conversations.history({ channel: Constants.slack.channelId })
+    const prompt = history.messages?.find((message) =>
+      message.text?.includes('Link expires in 10 minutes.'),
+    )
+    expect(JSON.stringify(prompt?.blocks)).toContain(`"value":"${link.id}"`)
+
+    // Cancel on another message, such as insufficient funds, keeps the prompt's tip.
+    expect((await cancel(undefined)).status).toBe(200)
+    expect(await pendingTip()).not.toBeNull()
+
+    // Cancel on the prompt drops its tip, so finishing the connect afterwards sends nothing.
+    expect((await cancel(link.id)).status).toBe(200)
+    expect(await pendingTip()).toBeNull()
   })
 
   test('shows connect action without waiting on emoji.list', async () => {
