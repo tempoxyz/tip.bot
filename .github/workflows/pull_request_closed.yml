@@ -3,7 +3,12 @@ name: Pull Request Closed
 # Marks a pull request that closed or turned into a draft, with no secrets and
 # no checkout. When it succeeds, preview_destroy.yml runs main's code on
 # `workflow_run` and deletes the preview. GitHub blocks `pull_request_target`
-# in public repositories by default, so this replaces it.
+# in public repositories by default, so this replaces it. GitHub starts no
+# `pull_request` run for a pull request with merge conflicts, so the daily
+# sweep deletes those previews instead.
+# preview_destroy.yml reads the pull request number from the run's title.
+run-name: Pull Request Closed #${{ github.event.pull_request.number }}
+
 on:
   pull_request:
     types: [closed, converted_to_draft]
