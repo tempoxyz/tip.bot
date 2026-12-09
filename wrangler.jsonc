@@ -198,13 +198,14 @@
           "SLACK_CLIENT_SECRET",
           "SLACK_SIGNING_SECRET",
           "TEMPO_API_KEY",
-          "TEMPO_ID_CLIENT_SECRET",
         ],
       },
       "vars": {
         "HOST": "__PREVIEW_APEX__.tip.bot",
         "SLACK_API_URL": "https://slack.com/api",
-        "TEMPO_ID_CLIENT_ID": "oWQTrFwJnoSceXCuUaviPhVocnJilxKP",
+        // A preview signs in as its own app: its origin is the client ID, whose redirect URI the
+        // web app manifest lists, so it needs no registration or client secret.
+        "TEMPO_ID_CLIENT_ID": "https://__PREVIEW_APEX__.tip.bot",
         "TEMPO_ID_URL": "https://id.tempo.xyz",
         "TWITTER_API_URL": "https://api.twitter.com",
         "TWITTER_BOT_HANDLE": "__PREVIEW_TWITTER_BOT_HANDLE__",

@@ -41,8 +41,6 @@ on:
         required: false
       TEMPO_API_KEY:
         required: true
-      TEMPO_ID_CLIENT_SECRET:
-        required: false
 
 permissions:
   actions: read
@@ -457,6 +455,23 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/node_modules/.bin/wrangler" d1 migrations apply "$PREVIEW_NAME" --env preview --remote --config wrangler.json
 
+      # Previews sign in to Tempo ID as their own app, with no client secret. A
+      # deploy keeps the secrets that its secrets file leaves out, so a preview
+      # deployed before then would keep production's secret for its pull
+      # request's code to read. A new Worker, or one without it, answers 404.
+      - name: Delete production's Tempo ID secret
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ steps.cloudflare.outputs.account-id }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
+        run: |
+          STATUS=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${PREVIEW_NAME}/secrets/TEMPO_ID_CLIENT_SECRET")
+          if [ "$STATUS" != "200" ] && [ "$STATUS" != "404" ]; then
+            echo "::error::Deleting TEMPO_ID_CLIENT_SECRET from ${PREVIEW_NAME} returned HTTP ${STATUS}."
+            exit 1
+          fi
+
       # Uploads the pull request's built Worker unbundled, so Wrangler runs none
       # of it, with the preview's secrets. Wrangler requires them with the
       # first upload of a Worker whose config lists them as required.
@@ -472,7 +487,6 @@ jobs:
           SLACK_CLIENT_SECRET: ${{ steps.slack.outputs.client_secret || steps.state.outputs.client_secret }}
           SLACK_SIGNING_SECRET: ${{ steps.slack.outputs.signing_secret || steps.state.outputs.signing_secret }}
           TEMPO_API_KEY: ${{ secrets.TEMPO_API_KEY }}
-          TEMPO_ID_CLIENT_SECRET: ${{ secrets.TEMPO_ID_CLIENT_SECRET }}
         run: |
           SECRETS_FILE="$RUNNER_TEMP/preview-secrets.json"
           trap 'rm -f "$SECRETS_FILE"' EXIT
@@ -481,7 +495,7 @@ jobs:
             const names = process.argv.slice(2)
             const secrets = Object.fromEntries(names.map((name) => [name, process.env[name] ?? ""]))
             require("node:fs").writeFileSync(process.argv[1], JSON.stringify(secrets))
-          ' "$SECRETS_FILE" FEE_PAYER_PRIVATE_KEY_MAINNET FEE_PAYER_PRIVATE_KEY_TESTNET SECRET_KEY SLACK_CLIENT_ID SLACK_CLIENT_SECRET SLACK_SIGNING_SECRET TEMPO_API_KEY TEMPO_ID_CLIENT_SECRET
+          ' "$SECRETS_FILE" FEE_PAYER_PRIVATE_KEY_MAINNET FEE_PAYER_PRIVATE_KEY_TESTNET SECRET_KEY SLACK_CLIENT_ID SLACK_CLIENT_SECRET SLACK_SIGNING_SECRET TEMPO_API_KEY
           "$GITHUB_WORKSPACE/node_modules/.bin/wrangler" deploy --config wrangler.json --env preview --secrets-file "$SECRETS_FILE"
 
       - name: Enable Slack event subscriptions
