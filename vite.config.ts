@@ -1,4 +1,11 @@
-import { defineConfig, lazyPlugins, type Plugin, type ViteDevServer } from 'vite-plus'
+import { builtinModules } from 'node:module'
+import {
+  defineConfig,
+  esmExternalRequirePlugin,
+  lazyPlugins,
+  type Plugin,
+  type ViteDevServer,
+} from 'vite-plus'
 
 const isCheck = ['check', 'fmt', 'lint'].includes(process.env.VP_COMMAND ?? '')
 const isTest = process.env.NODE_ENV === 'test' || process.env.VITEST !== undefined
@@ -56,6 +63,23 @@ export default defineConfig({
         }
       })()
     : {},
+  environments: {
+    ssr: {
+      build: {
+        rollupOptions: {
+          // One server module: the deploy broker rejects tip.bot's split server build with "Worker modules exceed policy limits".
+          output: { inlineDynamicImports: true },
+          // Turn CommonJS requires of Node builtins into imports, since a Worker has no require. The Cloudflare plugin does this too, but tip.bot's build since #121 leaves them as runtime requires that throw at startup.
+          plugins: [
+            esmExternalRequirePlugin({
+              external: [/^node:/, new RegExp(`^(${builtinModules.join('|')})(/|$)`)],
+              skipDuplicateCheck: true,
+            }),
+          ],
+        },
+      },
+    },
+  },
   plugins: lazyPlugins(async () => {
     const autoImport = await import('unplugin-auto-import/vite')
     const devtools = await import('@tanstack/devtools-vite')
