@@ -1168,6 +1168,9 @@ async function linkAccount(
       'account_link_token.expires_at',
       'account_link_token.id',
       'account_link_token.member_id',
+      'account_link_token.pending_tip',
+      'account_link_token.prompt_message_id',
+      'account_link_token.prompt_thread_id',
       'account_link_token.provider_channel_id',
       'account_link_token.channel_provider_id',
       'account_link_token.used_at',
@@ -1331,6 +1334,40 @@ async function linkAccount(
         console.error('Failed to enqueue pending tips after wallet connection:', error)
       }),
     )
+    c.executionCtx.waitUntil(
+      (async () => {
+        const row = await c.var.db
+          .selectFrom('account_link_token')
+          .select('pending_tip')
+          .where('id', '=', link.id)
+          .executeTakeFirst()
+        if (!row?.pending_tip) return
+        // Clearing the column claims the tip, so a second connect of the link sends nothing, and the
+        // tip's idempotency key keeps a retried send to one payment.
+        const claimed = await c.var.db
+          .updateTable('account_link_token')
+          .set({ pending_tip: null })
+          .where('id', '=', link.id)
+          .where('pending_tip', '=', row.pending_tip)
+          .executeTakeFirst()
+        if (!claimed.numUpdatedRows) return
+        const pending = JSON.parse(row.pending_tip) as Chat.PendingSlackTip
+        await Chat.getChat().initialize()
+        const installation = await Chat.getSlack().getInstallation(pending.providerId)
+        if (!installation) return
+        await Chat.getSlack().withBotToken(installation.botToken, () =>
+          Chat.sendConnectedSlackTip(pending, {
+            fullName: '',
+            isBot: false,
+            isMe: false,
+            userId: link.member_provider_user_id,
+            userName: '',
+          }),
+        )
+      })().catch((error) => {
+        console.error('Failed to send pending tip after wallet connection:', error)
+      }),
+    )
 
     if (link.provider_channel_id)
       c.executionCtx.waitUntil(
@@ -1364,25 +1401,51 @@ async function linkAccount(
           )
           const truncatedAddress = `${account.address.slice(0, 6)}…${account.address.slice(-4)}`
           const explorerUrl = Tempo.explorerLink(link.chain_id, account.address)
+          // The link's saved tip sends on its own, so the card says so rather than ask the sender to
+          // run the command again, which would send a second payment.
+          const pendingTip = link.pending_tip
+            ? (JSON.parse(link.pending_tip) as Chat.PendingSlackTip)
+            : null
+          const pendingTipText = pendingTip
+            ? `Sending your tip to ${
+                pendingTip.usergroupId
+                  ? Slack.formatUsergroupMention(pendingTip.usergroupId, pendingTip.usergroupLabel)
+                  : Chat.formatProviderUserMentionSummary(
+                      pendingTip.recipients.map((recipient) => recipient.recipientProviderUserId),
+                    )
+              }. Its receipt posts in the channel.`
+            : null
 
-          await Chat.getSlack().withBotToken(installation.botToken, () =>
-            channelRef.postEphemeral(
-              link.member_provider_user_id,
-              {
-                card: chat.Card({
-                  children: [
-                    chat.CardText(`Connected \`${truncatedAddress}\` <${explorerUrl}|View>`),
-                    chat.CardText(
-                      `Mention \`@${getSlackBotDisplayName(c.env.HOST)} @user\` or use \`${getSlackCommand(c.env.HOST)} @user\` to send a payment. React with ${reactionTipConfigsText} to tip a message.`,
-                      { style: 'muted' },
-                    ),
-                  ],
-                }),
-                fallbackText: `Connected\nWallet: ${account.address}\nUse ${getSlackCommand(c.env.HOST)} @user to send your first tip.`,
-              },
-              { fallbackToDM: false },
-            ),
-          )
+          const message = {
+            card: chat.Card({
+              children: [
+                chat.CardText(`Connected \`${truncatedAddress}\` <${explorerUrl}|View>`),
+                ...(pendingTipText ? [chat.CardText(pendingTipText)] : []),
+                chat.CardText(
+                  `Mention \`@${getSlackBotDisplayName(c.env.HOST)} @user\` or use \`${getSlackCommand(c.env.HOST)} @user\` to send a payment. React with ${reactionTipConfigsText} to tip a message.`,
+                  { style: 'muted' },
+                ),
+              ],
+            }),
+            fallbackText: pendingTipText
+              ? `Connected\nWallet: ${account.address}\n${pendingTipText}`
+              : `Connected\nWallet: ${account.address}\nUse ${getSlackCommand(c.env.HOST)} @user to send your first tip.`,
+          }
+          await Chat.getSlack().withBotToken(installation.botToken, async () => {
+            // Replaces the connect prompt in place. Its response_url lasts 30 minutes from the
+            // click, so without one, or once it expires, the Connected card posts as a new message.
+            const replaced =
+              link.prompt_message_id && link.prompt_thread_id
+                ? await Chat.getSlack()
+                    .editMessage(link.prompt_thread_id, link.prompt_message_id, message)
+                    .then(() => true)
+                    .catch(() => false)
+                : false
+            if (!replaced)
+              await channelRef.postEphemeral(link.member_provider_user_id, message, {
+                fallbackToDM: false,
+              })
+          })
         })().catch((error) => {
           console.error('Failed to notify Slack member after wallet connection:', error)
         }),

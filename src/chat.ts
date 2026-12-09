@@ -39,6 +39,24 @@ export function getChat() {
   })
   bot.onAction(async (event) => {
     if (event.adapter !== getSlack()) throw new Error('Provider not implemented yet.')
+    // A click on the connect prompt's link button carries the prompt's message ID, whose Slack
+    // response_url lets the connect replace the prompt with the Connected card.
+    const linkToken = event.actionId.match(
+      /^link-https:\/\/[^/]+\/api\/account\/link\/([^/?]+)\/start$/,
+    )?.[1]
+    if (linkToken) {
+      const db = DB.create(env.DB)
+      await db
+        .updateTable('account_link_token')
+        .set({ prompt_message_id: event.messageId, prompt_thread_id: event.threadId })
+        .where('token_hash', '=', await AccountLink.hashToken(env, linkToken))
+        .where('used_at', 'is', null)
+        .where('member_id', 'in', (eb) =>
+          eb.selectFrom('member').select('id').where('provider_user_id', '=', event.user.userId),
+        )
+        .execute()
+      return
+    }
     const action = z.safeParse(z.enum(actionNames), event.actionId)
     if (!action.success) return
     await actions[action.data](event)
@@ -803,6 +821,18 @@ const actions = {
     )
   },
   async connect_cancel(event) {
+    // Cancel drops the tip its own prompt's link carries, before the prompt goes, so a connect
+    // afterwards sends nothing. Cancel on other messages has no link and drops no tip.
+    if (event.value)
+      await DB.create(env.DB)
+        .updateTable('account_link_token')
+        .set({ pending_tip: null })
+        .where('id', '=', event.value)
+        .where('used_at', 'is', null)
+        .where('member_id', 'in', (eb) =>
+          eb.selectFrom('member').select('id').where('provider_user_id', '=', event.user.userId),
+        )
+        .execute()
     await event.adapter.deleteMessage(event.threadId, event.messageId)
   },
   async confirm_cancel(event) {
@@ -833,42 +863,7 @@ const actions = {
     if (pending.senderProviderUserId !== event.user.userId) return
 
     await event.adapter.deleteMessage(event.threadId, event.messageId)
-    const tipEvent = {
-      channel: getChat().channel(pending.providerChannelId),
-      threadTs: pending.providerThreadId,
-      user: event.user,
-    } satisfies TipEvent
-    const ctx = {
-      db: DB.create(env.DB),
-      provider: { id: pending.providerId, type: 'slack' },
-      text: '',
-      threadTs: pending.providerThreadId,
-    } satisfies HandlerContext
-    const result = await Tip.handleTipBatchRequest(env, {
-      amount: pending.amount,
-      idempotencyKey: pending.idempotencyKey,
-      memo: pending.memo,
-      provider: 'slack',
-      providerChannelId: pending.providerChannelId,
-      providerId: pending.providerId,
-      providerThreadId: pending.providerThreadId,
-      recipients: pending.recipients,
-      senderProviderUserId: pending.senderProviderUserId,
-      settingsProviderId: pending.settingsProviderId,
-      skippedRecipients: pending.skippedRecipients,
-      source: pending.source,
-      tokenAddress: pending.tokenAddress,
-      usergroupId: pending.usergroupId,
-      usergroupLabel: pending.usergroupLabel,
-      workspaceProviderId: pending.workspaceProviderId,
-    }).catch(
-      (error) =>
-        ({
-          code: 'failed',
-          message: error instanceof Error ? error.message : 'Command failed.',
-          ok: false,
-        }) satisfies Tip.TipBatchResult,
-    )
+    await sendPendingSlackTip(pending, event.user)
     await (async () => {
       // Delete the pending preview after one confirmation attempt so stale Slack buttons cannot
       // be retried.
@@ -883,7 +878,6 @@ const actions = {
       await state.delete(`pending_tip:${token.data}`)
       await state.disconnect()
     })()
-    await postTipResult(tipEvent, ctx, result, { ...pending, threadTs: pending.providerThreadId })
   },
 } as const satisfies Record<
   (typeof actionNames)[number],
@@ -2330,158 +2324,30 @@ const handlers = {
       }).catch(() => {
         // Best effort only. Payment flow must not depend on Slack assistant UI.
       })
-    // Loads the workspace's token emoji while the payment sends, so the receipt post skips
-    // emoji.list. getTokenEmojiNames never rejects.
-    const tokenEmojiNames = getSlack()
-      .getInstallation(ctx.channelProviderId ?? ctx.provider.id)
-      .then((installation) => installation && getTokenEmojiNames(installation.botToken))
-      .catch(() => null)
     try {
-      const result = await (
-        plan.recipients.length === 1 && !plan.usergroupId
-          ? Tip.handleTipRequest(env, {
-              amount: parsed.amount,
-              idempotencyKey: options.idempotencyKey,
-              memo: parsed.memo,
-              provider: ctx.provider.type,
-              providerChannelId: event.channel.id,
-              providerId: ctx.channelProviderId ?? ctx.provider.id,
-              providerThreadId: options.threadTs,
-              recipientProviderLabel: plan.recipients[0]?.recipientProviderLabel,
-              recipientProviderUserId: plan.recipients[0]!.recipientProviderUserId,
-              recipientProviderWorkspaceId: plan.recipients[0]?.recipientProviderWorkspaceId,
-              senderProviderUserId: event.user.userId,
-              settingsProviderId: ctx.settingsProviderId,
-              source: options.mention ? 'mention' : 'command',
-              tokenAddress: tokenAddress ?? undefined,
-              workspaceProviderId: ctx.provider.id,
-            })
-          : Tip.handleTipBatchRequest(env, {
-              amount: parsed.amount,
-              idempotencyKey: options.idempotencyKey,
-              memo: parsed.memo,
-              provider: ctx.provider.type,
-              providerChannelId: event.channel.id,
-              providerId: ctx.channelProviderId ?? ctx.provider.id,
-              providerThreadId: options.threadTs,
-              recipients: plan.recipients,
-              senderProviderUserId: event.user.userId,
-              settingsProviderId: ctx.settingsProviderId,
-              skippedRecipients: plan.skippedRecipients,
-              source: options.mention ? 'mention' : 'command',
-              tokenAddress: tokenAddress ?? undefined,
-              usergroupId: plan.usergroupId,
-              usergroupLabel: plan.usergroupLabel,
-              workspaceProviderId: ctx.provider.id,
-            })
-      ).catch(
-        (error) =>
-          ({
-            code: 'failed',
-            message: error instanceof Error ? error.message : 'Command failed.',
-            ok: false,
-          }) satisfies Tip.TipResult,
-      )
-      // Only receipts use token emoji; the connect prompt and other replies must not wait on
-      // emoji.list, which is slow in workspaces with many custom emoji.
-      if (result.ok || ('transactionHash' in result && result.transactionHash))
-        await tokenEmojiNames
-
-      if (result.ok && 'recipients' in result) {
-        await postTipResult(event, ctx, result, {
+      await sendSlackTip(
+        event,
+        ctx,
+        {
+          amount: parsed.amount,
+          idempotencyKey: options.idempotencyKey,
+          memo: parsed.memo,
+          privateThreadTs: ctx.threadTs,
+          providerChannelId: event.channel.id,
+          providerId: ctx.channelProviderId ?? ctx.provider.id,
+          providerThreadId: options.threadTs,
+          recipients: plan.recipients,
+          senderProviderUserId: event.user.userId,
+          settingsProviderId: ctx.settingsProviderId,
           skippedRecipients: plan.skippedRecipients,
-          threadTs: options.threadTs,
-          tokenEmojiNames: (await tokenEmojiNames) ?? new Set(),
+          source: options.mention ? 'mention' : 'command',
+          tokenAddress: tokenAddress ?? undefined,
           usergroupId: plan.usergroupId,
           usergroupLabel: plan.usergroupLabel,
-        })
-      } else if (result.ok && result.status === 'queued') {
-        const messageTs = await postSlackQueuedTipMessage(ctx, result, {
-          channelId: event.channel.id,
-          mentionUser: (providerUserId) => event.channel.mentionUser(providerUserId),
-          recipientProviderWorkspaceId: plan.recipients[0]?.recipientProviderWorkspaceId,
-          threadTs: options.threadTs,
-        })
-        await Tip.recordPendingTipMessage(env, {
-          pendingTipId: result.pendingTipId,
-          providerMessageTs: messageTs,
-        })
-      } else if (result.ok && result.status === 'sent' && !('recipients' in result)) {
-        await postSlackReceiptMessage(
-          event,
-          ctx,
-          `${event.channel.mentionUser(result.senderProviderUserId)} ${result.memo ? 'sent' : 'tipped'} ${event.channel.mentionUser(result.recipientProviderUserId)} ${Slack.formatTokenAmount({ amount: result.amount, currency: result.tokenCurrency, isDefaultToken: result.isDefaultToken, symbol: result.tokenSymbol }, (await tokenEmojiNames) ?? new Set())}${result.memo ? ` for ${result.memo}` : ''}.`,
-          result.chainId,
-          result.transactionHash,
-          undefined,
-          result.feePayer === 'sender'
-            ? 'Fee sponsor unavailable; fee paid from your balance.'
-            : undefined,
-          options.threadTs,
-        )
-        if (result.memo && options.threadTs)
-          await postSlackMemoReply(event, ctx, result.memo, options.threadTs)
-      } else if (result.ok)
-        await postSlackReceiptMessage(
-          event,
-          ctx,
-          'Payment sent.',
-          result.chainId,
-          result.transactionHash,
-          event.user,
-          result.feePayer === 'sender'
-            ? 'Fee sponsor unavailable; fee paid from your balance.'
-            : undefined,
-          options.threadTs,
-        )
-      else {
-        if (result.code === 'confirmation_required' && result.confirmUrl) {
-          await postSlackPaymentConfirmation(event, ctx, result.confirmUrl, {
-            label: 'Confirm payment',
-            message: 'Tipbot needs your approval to send this payment.',
-          })
-          return
-        }
-        if (result.code === 'sender_unconnected' || result.code === 'missing_sender_access_key') {
-          await postConnectLink(event, ctx)
-          return
-        }
-        const message = await (async () => {
-          if (result.code === 'self_tip')
-            return 'Payment not sent. Cannot send a payment to yourself.'
-          if (result.code === 'recipient_unconnected')
-            return `Payment not sent. ${event.channel.mentionUser(result.recipientProviderUserId ?? plan.recipients[0]!.recipientProviderUserId)} needs to connect Tipbot before receiving payments.`
-          if (result.code === 'pending') return 'Payment still sending.'
-          if (result.code === 'insufficient_funds')
-            return 'Payment not sent. Your wallet has insufficient funds.'
-          return result.message ?? 'Payment failed.'
-        })()
-        if (result.code === 'insufficient_funds') {
-          await postSlackInsufficientFunds(
-            event,
-            ctx,
-            options.mention ? options.insufficientFundsThreadTs : options.threadTs,
-          )
-          return
-        }
-        if (
-          'chainId' in result &&
-          result.chainId &&
-          'transactionHash' in result &&
-          result.transactionHash
-        )
-          await postSlackReceiptMessage(
-            event,
-            ctx,
-            message,
-            result.chainId,
-            result.transactionHash,
-            event.user,
-            undefined,
-            options.threadTs,
-          )
-        else await postPrivateReply(event, event.user, message)
-      }
+          workspaceProviderId: ctx.provider.id,
+        },
+        { insufficientFundsThreadTs: options.insufficientFundsThreadTs, mention: options.mention },
+      )
     } finally {
       // Clear Slack's assistant thread status after this request finishes or hands off to
       // confirmation.
@@ -2578,6 +2444,7 @@ type HandlerContext = {
   db: DB.Type
   externalSlackConnect?: boolean
   forceConnectRefresh?: boolean
+  pendingTip?: PendingSlackTip
   provider: ProviderContext
   settingsProviderId?: string
   text: string
@@ -2668,10 +2535,13 @@ type LeaderboardRow = {
   tipCount: number
 }
 
-type PendingSlackTip = {
+export type PendingSlackTip = {
   amount?: number
   idempotencyKey: string
   memo: string | null
+  // Thread for the sender's private replies. A top-level mention's tip receipt opens a public
+  // thread under the mention, but its private replies stay at channel level.
+  privateThreadTs?: string
   providerChannelId: string
   providerId: string
   providerThreadId?: string
@@ -6137,6 +6007,7 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
   const linkUrl = `https://${env.HOST}/api/account/link/${token}/start`
   const linkText = `${accountId ? 'Refresh Tipbot connection' : 'Connect to Tipbot'}: ${linkUrl}\n${linkDescription}`
   const linkExpiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString() // 10 minutes
+  const linkId = Nanoid.generate()
   const accessKeyExpiresAt = new Date(
     now.getTime() + AccountLink.reusableAccessKeyTtlMs,
   ).toISOString()
@@ -6156,8 +6027,11 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
         account_id: null,
         created_at: now.toISOString(),
         expires_at: linkExpiresAt,
-        id: Nanoid.generate(),
+        id: linkId,
         member_id: member.id,
+        pending_tip: ctx.pendingTip ? JSON.stringify(ctx.pendingTip) : null,
+        prompt_message_id: null,
+        prompt_thread_id: null,
         provider_channel_id: event.channel.id,
         channel_provider_id: ctx.channelProviderId ?? ctx.provider.id,
         token_hash: tokenHash,
@@ -6177,7 +6051,7 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
         children: [
           chat.Actions([
             chat.LinkButton({ label: linkButtonLabel, style: 'primary', url: linkUrl }),
-            chat.Button({ id: 'connect_cancel', label: 'Cancel' }),
+            chat.Button({ id: 'connect_cancel', label: 'Cancel', value: linkId }),
           ]),
           chat.CardText(`${linkDescription} ${linkUrl}`, { style: 'muted' }),
         ],
@@ -6281,6 +6155,237 @@ async function postSlackTipPreview(
       (providerUserId) => event.channel.mentionUser(providerUserId),
     )} ${pending.amountText} each.`,
   })
+}
+
+/**
+ * Sends a Slack tip as its sender and posts the outcome: a receipt, a queued-tip message, a
+ * confirmation, or a connect prompt that carries the tip.
+ */
+export async function sendSlackTip(
+  event: TipEvent,
+  ctx: HandlerContext,
+  pending: PendingSlackTip,
+  options: { insufficientFundsThreadTs?: string; mention?: boolean } = {},
+) {
+  // Loads the workspace's token emoji while the payment sends, so the receipt post skips
+  // emoji.list. getTokenEmojiNames never rejects.
+  const tokenEmojiNames = getSlack()
+    .getInstallation(ctx.channelProviderId ?? ctx.provider.id)
+    .then((installation) => installation && getTokenEmojiNames(installation.botToken))
+    .catch(() => null)
+  const result =
+    await // A confirmed preview's skipped recipients queue only through the batch path.
+    (
+      pending.recipients.length === 1 && !pending.usergroupId && !pending.skippedRecipients?.length
+        ? Tip.handleTipRequest(env, {
+            amount: pending.amount,
+            idempotencyKey: pending.idempotencyKey,
+            memo: pending.memo,
+            provider: ctx.provider.type,
+            providerChannelId: pending.providerChannelId,
+            providerId: pending.providerId,
+            providerThreadId: pending.providerThreadId,
+            recipientProviderLabel: pending.recipients[0]?.recipientProviderLabel,
+            recipientProviderUserId: pending.recipients[0]!.recipientProviderUserId,
+            recipientProviderWorkspaceId: pending.recipients[0]?.recipientProviderWorkspaceId,
+            senderProviderUserId: pending.senderProviderUserId,
+            settingsProviderId: pending.settingsProviderId,
+            source: pending.source,
+            tokenAddress: pending.tokenAddress,
+            workspaceProviderId: pending.workspaceProviderId,
+          })
+        : Tip.handleTipBatchRequest(env, {
+            amount: pending.amount,
+            idempotencyKey: pending.idempotencyKey,
+            memo: pending.memo,
+            provider: ctx.provider.type,
+            providerChannelId: pending.providerChannelId,
+            providerId: pending.providerId,
+            providerThreadId: pending.providerThreadId,
+            recipients: pending.recipients,
+            senderProviderUserId: pending.senderProviderUserId,
+            settingsProviderId: pending.settingsProviderId,
+            skippedRecipients: pending.skippedRecipients,
+            source: pending.source,
+            tokenAddress: pending.tokenAddress,
+            usergroupId: pending.usergroupId,
+            usergroupLabel: pending.usergroupLabel,
+            workspaceProviderId: pending.workspaceProviderId,
+          })
+    ).catch(
+      (error) =>
+        ({
+          code: 'failed',
+          message: error instanceof Error ? error.message : 'Command failed.',
+          ok: false,
+        }) satisfies Tip.TipResult,
+    )
+  // Only receipts use token emoji; the connect prompt and other replies must not wait on
+  // emoji.list, which is slow in workspaces with many custom emoji.
+  if (result.ok || ('transactionHash' in result && result.transactionHash)) await tokenEmojiNames
+
+  if (result.ok && 'recipients' in result) {
+    await postTipResult(event, ctx, result, {
+      skippedRecipients: pending.skippedRecipients,
+      threadTs: pending.providerThreadId,
+      tokenEmojiNames: (await tokenEmojiNames) ?? new Set(),
+      usergroupId: pending.usergroupId,
+      usergroupLabel: pending.usergroupLabel,
+    })
+  } else if (result.ok && result.status === 'queued') {
+    const messageTs = await postSlackQueuedTipMessage(ctx, result, {
+      channelId: event.channel.id,
+      mentionUser: (providerUserId) => event.channel.mentionUser(providerUserId),
+      recipientProviderWorkspaceId: pending.recipients[0]?.recipientProviderWorkspaceId,
+      threadTs: pending.providerThreadId,
+    })
+    await Tip.recordPendingTipMessage(env, {
+      pendingTipId: result.pendingTipId,
+      providerMessageTs: messageTs,
+    })
+  } else if (result.ok && result.status === 'sent' && !('recipients' in result)) {
+    await postSlackReceiptMessage(
+      event,
+      ctx,
+      `${event.channel.mentionUser(result.senderProviderUserId)} ${result.memo ? 'sent' : 'tipped'} ${event.channel.mentionUser(result.recipientProviderUserId)} ${Slack.formatTokenAmount({ amount: result.amount, currency: result.tokenCurrency, isDefaultToken: result.isDefaultToken, symbol: result.tokenSymbol }, (await tokenEmojiNames) ?? new Set())}${result.memo ? ` for ${result.memo}` : ''}.`,
+      result.chainId,
+      result.transactionHash,
+      undefined,
+      result.feePayer === 'sender'
+        ? 'Fee sponsor unavailable; fee paid from your balance.'
+        : undefined,
+      pending.providerThreadId,
+    )
+    if (result.memo && pending.providerThreadId)
+      await postSlackMemoReply(event, ctx, result.memo, pending.providerThreadId)
+  } else if (result.ok)
+    await postSlackReceiptMessage(
+      event,
+      ctx,
+      'Payment sent.',
+      result.chainId,
+      result.transactionHash,
+      event.user,
+      result.feePayer === 'sender'
+        ? 'Fee sponsor unavailable; fee paid from your balance.'
+        : undefined,
+      pending.providerThreadId,
+    )
+  else {
+    if (result.code === 'confirmation_required' && result.confirmUrl) {
+      await postSlackPaymentConfirmation(event, ctx, result.confirmUrl, {
+        label: 'Confirm payment',
+        message: 'Tipbot needs your approval to send this payment.',
+      })
+      return
+    }
+    if (result.code === 'sender_unconnected' || result.code === 'missing_sender_access_key') {
+      // The link carries this tip, which Tipbot sends once the sender connects.
+      await postConnectLink(event, {
+        ...ctx,
+        pendingTip: pending,
+      })
+      return
+    }
+    const message = await (async () => {
+      if (result.code === 'self_tip') return 'Payment not sent. Cannot send a payment to yourself.'
+      if (result.code === 'recipient_unconnected')
+        return `Payment not sent. ${event.channel.mentionUser(result.recipientProviderUserId ?? pending.recipients[0]!.recipientProviderUserId)} needs to connect Tipbot before receiving payments.`
+      if (result.code === 'pending') return 'Payment still sending.'
+      if (result.code === 'insufficient_funds')
+        return 'Payment not sent. Your wallet has insufficient funds.'
+      return result.message ?? 'Payment failed.'
+    })()
+    if (result.code === 'insufficient_funds') {
+      await postSlackInsufficientFunds(
+        event,
+        ctx,
+        options.mention ? options.insufficientFundsThreadTs : pending.providerThreadId,
+      )
+      return
+    }
+    if (
+      'chainId' in result &&
+      result.chainId &&
+      'transactionHash' in result &&
+      result.transactionHash
+    )
+      await postSlackReceiptMessage(
+        event,
+        ctx,
+        message,
+        result.chainId,
+        result.transactionHash,
+        event.user,
+        undefined,
+        pending.providerThreadId,
+      )
+    else await postPrivateReply(event, event.user, message)
+  }
+}
+
+/** Sends the tip a connect link carried, as its sender who just connected. */
+export async function sendConnectedSlackTip(pending: PendingSlackTip, user: chat.Author) {
+  await sendSlackTip(
+    {
+      channel: getChat().channel(pending.providerChannelId),
+      threadTs: pending.privateThreadTs,
+      user,
+    },
+    {
+      channelProviderId: pending.providerId,
+      db: DB.create(env.DB),
+      provider: { id: pending.workspaceProviderId ?? pending.providerId, type: 'slack' },
+      settingsProviderId: pending.settingsProviderId,
+      text: '',
+      threadTs: pending.privateThreadTs,
+    },
+    pending,
+    { insufficientFundsThreadTs: pending.privateThreadTs, mention: pending.source === 'mention' },
+  )
+}
+
+/** Sends a saved Slack tip as its sender, and posts the receipt in the tip's channel. */
+export async function sendPendingSlackTip(pending: PendingSlackTip, user: chat.Author) {
+  const tipEvent = {
+    channel: getChat().channel(pending.providerChannelId),
+    threadTs: pending.providerThreadId,
+    user,
+  } satisfies TipEvent
+  const ctx = {
+    db: DB.create(env.DB),
+    // A connect prompt for this tip carries it, so the tip sends once the sender connects.
+    pendingTip: pending,
+    provider: { id: pending.providerId, type: 'slack' },
+    text: '',
+    threadTs: pending.providerThreadId,
+  } satisfies HandlerContext
+  const result = await Tip.handleTipBatchRequest(env, {
+    amount: pending.amount,
+    idempotencyKey: pending.idempotencyKey,
+    memo: pending.memo,
+    provider: 'slack',
+    providerChannelId: pending.providerChannelId,
+    providerId: pending.providerId,
+    providerThreadId: pending.providerThreadId,
+    recipients: pending.recipients,
+    senderProviderUserId: pending.senderProviderUserId,
+    settingsProviderId: pending.settingsProviderId,
+    skippedRecipients: pending.skippedRecipients,
+    source: pending.source,
+    tokenAddress: pending.tokenAddress,
+    usergroupId: pending.usergroupId,
+    usergroupLabel: pending.usergroupLabel,
+    workspaceProviderId: pending.workspaceProviderId,
+  }).catch(
+    (error) =>
+      ({
+        code: 'failed',
+        message: error instanceof Error ? error.message : 'Command failed.',
+        ok: false,
+      }) satisfies Tip.TipBatchResult,
+  )
+  await postTipResult(tipEvent, ctx, result, { ...pending, threadTs: pending.providerThreadId })
 }
 
 async function postTipResult(
