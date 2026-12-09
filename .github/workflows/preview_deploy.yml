@@ -41,8 +41,6 @@ on:
         required: false
       TEMPO_API_KEY:
         required: true
-      TEMPO_ID_CLIENT_SECRET:
-        required: false
 
 permissions:
   actions: read
@@ -472,7 +470,6 @@ jobs:
           SLACK_CLIENT_SECRET: ${{ steps.slack.outputs.client_secret || steps.state.outputs.client_secret }}
           SLACK_SIGNING_SECRET: ${{ steps.slack.outputs.signing_secret || steps.state.outputs.signing_secret }}
           TEMPO_API_KEY: ${{ secrets.TEMPO_API_KEY }}
-          TEMPO_ID_CLIENT_SECRET: ${{ secrets.TEMPO_ID_CLIENT_SECRET }}
         run: |
           SECRETS_FILE="$RUNNER_TEMP/preview-secrets.json"
           trap 'rm -f "$SECRETS_FILE"' EXIT
@@ -481,7 +478,7 @@ jobs:
             const names = process.argv.slice(2)
             const secrets = Object.fromEntries(names.map((name) => [name, process.env[name] ?? ""]))
             require("node:fs").writeFileSync(process.argv[1], JSON.stringify(secrets))
-          ' "$SECRETS_FILE" FEE_PAYER_PRIVATE_KEY_MAINNET FEE_PAYER_PRIVATE_KEY_TESTNET SECRET_KEY SLACK_CLIENT_ID SLACK_CLIENT_SECRET SLACK_SIGNING_SECRET TEMPO_API_KEY TEMPO_ID_CLIENT_SECRET
+          ' "$SECRETS_FILE" FEE_PAYER_PRIVATE_KEY_MAINNET FEE_PAYER_PRIVATE_KEY_TESTNET SECRET_KEY SLACK_CLIENT_ID SLACK_CLIENT_SECRET SLACK_SIGNING_SECRET TEMPO_API_KEY
           "$GITHUB_WORKSPACE/node_modules/.bin/wrangler" deploy --config wrangler.json --env preview --secrets-file "$SECRETS_FILE"
 
       - name: Enable Slack event subscriptions
