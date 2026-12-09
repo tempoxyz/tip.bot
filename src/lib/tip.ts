@@ -252,11 +252,25 @@ export async function handleTipRequest(
       recipientProviderUserId: input.recipientProviderUserId,
       recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
     }),
-    selectAccessKeys(db, {
-      chainId: executionWorkspace.chain_id,
-      providerUserId: input.senderProviderUserId,
-      workspaceId: workspace.id,
-    }),
+    (async () => {
+      // Selects through the sender's member, so it runs alongside the sender lookup.
+      return await db
+        .selectFrom('access_key')
+        .selectAll()
+        .where('account_id', 'in', (eb) =>
+          eb
+            .selectFrom('member')
+            .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
+            .select('provider_identity.account_id')
+            .where('member.workspace_id', '=', workspace.id)
+            .where('member.provider_user_id', '=', input.senderProviderUserId),
+        )
+        .where('chain_id', '=', executionWorkspace.chain_id)
+        .where('revoked_at', 'is', null)
+        .where('expires_at', '>', new Date().toISOString())
+        .orderBy('created_at', 'desc')
+        .execute()
+    })(),
   ])
   if (existing) return existing
   if (existingPending) return existingPending
@@ -450,11 +464,25 @@ export async function handleTipBatchRequest(
         getConnectedRecipient(db, workspace, input.provider, recipient),
       ),
     ),
-    selectAccessKeys(db, {
-      chainId: executionWorkspace.chain_id,
-      providerUserId: input.senderProviderUserId,
-      workspaceId: workspace.id,
-    }),
+    (async () => {
+      // Selects through the sender's member, so it runs alongside the sender lookup.
+      return await db
+        .selectFrom('access_key')
+        .selectAll()
+        .where('account_id', 'in', (eb) =>
+          eb
+            .selectFrom('member')
+            .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
+            .select('provider_identity.account_id')
+            .where('member.workspace_id', '=', workspace.id)
+            .where('member.provider_user_id', '=', input.senderProviderUserId),
+        )
+        .where('chain_id', '=', executionWorkspace.chain_id)
+        .where('revoked_at', 'is', null)
+        .where('expires_at', '>', new Date().toISOString())
+        .orderBy('created_at', 'desc')
+        .execute()
+    })(),
   ])
   if (existing) return existing
   if (!sender) return { code: 'sender_unconnected', ok: false }
@@ -1978,7 +2006,11 @@ async function submitTipBatch(
     if (!balanceResult.ok) throw balanceResult.error
     if (balanceResult.value.amount < BigInt(totalAmount)) throw new InsufficientFundsError()
     // The receipt needs the token's name; fetch it while the transaction confirms.
-    const tokenMetadata = Tapimo.getTokenMetadata(env, input.workspace.chain_id, input.tokenAddress)
+    const tokenMetadataPromise = Tapimo.getTokenMetadata(
+      env,
+      input.workspace.chain_id,
+      input.tokenAddress,
+    )
 
     const calls = input.connectedRecipients.map((recipient) =>
       Actions.token.transfer.call({
@@ -2060,7 +2092,7 @@ async function submitTipBatch(
         return env.DB.prepare(query.sql).bind(...query.parameters)
       }),
     )
-    const { currency, symbol } = await tokenMetadata
+    const tokenMetadata = await tokenMetadataPromise
     return {
       amount: formatAmount(input.amount),
       chainId: input.workspace.chain_id,
@@ -2078,8 +2110,8 @@ async function submitTipBatch(
       senderProviderUserId: input.senderProviderUserId,
       skippedRecipients: input.skippedRecipients,
       status: 'sent',
-      tokenCurrency: currency,
-      tokenSymbol: symbol,
+      tokenCurrency: tokenMetadata.currency,
+      tokenSymbol: tokenMetadata.symbol,
       transactionHash: receipt.transactionHash,
     }
   } catch (error) {
@@ -2355,27 +2387,4 @@ function describeError(error: unknown) {
     current = value.cause
   }
   return JSON.stringify(causes)
-}
-
-async function selectAccessKeys(
-  db: DB.Type,
-  input: { chainId: number; providerUserId: string; workspaceId: string },
-) {
-  // Selects through the sender's member, so it runs alongside the sender lookup.
-  return await db
-    .selectFrom('access_key')
-    .selectAll()
-    .where('account_id', 'in', (eb) =>
-      eb
-        .selectFrom('member')
-        .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
-        .select('provider_identity.account_id')
-        .where('member.workspace_id', '=', input.workspaceId)
-        .where('member.provider_user_id', '=', input.providerUserId),
-    )
-    .where('chain_id', '=', input.chainId)
-    .where('revoked_at', 'is', null)
-    .where('expires_at', '>', new Date().toISOString())
-    .orderBy('created_at', 'desc')
-    .execute()
 }
