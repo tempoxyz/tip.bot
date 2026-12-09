@@ -336,7 +336,9 @@ export async function getConversationInfo(input: SlackBotTokenInput & { channelI
           context_team_id: z.string().optional(),
           is_ext_shared: z.boolean().optional(),
           is_im: z.boolean().optional(),
+          is_member: z.boolean().optional(),
           is_mpim: z.boolean().optional(),
+          is_org_shared: z.boolean().optional(),
           is_shared: z.boolean().optional(),
           shared_team_ids: z.array(z.string()).optional(),
         })
@@ -353,7 +355,9 @@ export async function getConversationInfo(input: SlackBotTokenInput & { channelI
   return {
     contextTeamId: json.channel?.context_team_id,
     isIm: Boolean(json.ok && json.channel?.is_im),
+    isMember: json.ok ? json.channel?.is_member : undefined,
     isMpim: Boolean(json.ok && json.channel?.is_mpim),
+    isOrgShared: Boolean(json.ok && json.channel?.is_org_shared),
     isShared: Boolean(json.ok && json.channel && isShared),
     teamIds: new Set(
       [json.channel?.context_team_id, ...(json.channel?.shared_team_ids ?? [])].filter(
@@ -478,7 +482,8 @@ export async function resolveConnectActor(input: {
   ) => value | Promise<value>
 }) {
   const installation = await input.getInstallation(input.providerId)
-  if (!installation) return { blocked: false as const, external: false as const }
+  if (!installation)
+    return { blocked: false as const, conversation: undefined, external: false as const }
 
   const conversation = await getConversationInfo({
     apiUrl: input.apiUrl,
@@ -486,7 +491,8 @@ export async function resolveConnectActor(input: {
     channelId: input.channelId,
     withBotToken: input.withBotToken,
   })
-  if (!conversation.isShared) return { blocked: false as const, external: false as const }
+  if (!conversation.isShared)
+    return { blocked: false as const, conversation, external: false as const }
 
   const info = await getUserInfo({
     apiUrl: input.apiUrl,
@@ -494,11 +500,17 @@ export async function resolveConnectActor(input: {
     providerUserId: input.providerUserId,
     withBotToken: input.withBotToken,
   })
-  if (!info?.team_id) return { blocked: true as const, external: false as const }
+  if (!info?.team_id) return { blocked: true as const, conversation, external: false as const }
 
   const localTeamIds = new Set([input.providerId, conversation.contextTeamId].filter(Boolean))
-  if (localTeamIds.has(info.team_id)) return { blocked: false as const, external: false as const }
-  return { blocked: false as const, external: true as const, providerId: info.team_id }
+  if (localTeamIds.has(info.team_id))
+    return { blocked: false as const, conversation, external: false as const }
+  return {
+    blocked: false as const,
+    conversation,
+    external: true as const,
+    providerId: info.team_id,
+  }
 }
 
 function stringValue(value: unknown) {
