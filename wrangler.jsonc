@@ -30,6 +30,12 @@
         "name": "TEMPO_ID_SESSIONS",
         "class_name": "TempoIdSessions",
       },
+      // Unused since Tempo ID replaced the wallet sign-in. The live Worker exports NonceStorage, which
+      // the broker cannot delete without a policy, and its build requires each exported class bound.
+      {
+        "name": "AUTH_NONCE",
+        "class_name": "NonceStorage",
+      },
     ],
   },
   "queues": {
@@ -130,6 +136,12 @@
             "name": "TEMPO_ID_SESSIONS",
             "class_name": "TempoIdSessions",
           },
+          // Unused since Tempo ID replaced the wallet sign-in. The live Worker exports NonceStorage, which
+          // the broker cannot delete without a policy, and its build requires each exported class bound.
+          {
+            "name": "AUTH_NONCE",
+            "class_name": "NonceStorage",
+          },
         ],
       },
       "routes": [
@@ -223,6 +235,12 @@
           {
             "name": "TEMPO_ID_SESSIONS",
             "class_name": "TempoIdSessions",
+          },
+          // Unused since Tempo ID replaced the wallet sign-in. The live Worker exports NonceStorage, which
+          // the broker cannot delete without a policy, and its build requires each exported class bound.
+          {
+            "name": "AUTH_NONCE",
+            "class_name": "NonceStorage",
           },
         ],
       },
