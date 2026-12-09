@@ -6133,51 +6133,53 @@ export async function sendSlackTip(
     .getInstallation(ctx.channelProviderId ?? ctx.provider.id)
     .then((installation) => installation && getTokenEmojiNames(installation.botToken))
     .catch(() => null)
-  const result = await (
-    pending.recipients.length === 1 && !pending.usergroupId
-      ? Tip.handleTipRequest(env, {
-          amount: pending.amount,
-          idempotencyKey: pending.idempotencyKey,
-          memo: pending.memo,
-          provider: ctx.provider.type,
-          providerChannelId: pending.providerChannelId,
-          providerId: pending.providerId,
-          providerThreadId: pending.providerThreadId,
-          recipientProviderLabel: pending.recipients[0]?.recipientProviderLabel,
-          recipientProviderUserId: pending.recipients[0]!.recipientProviderUserId,
-          recipientProviderWorkspaceId: pending.recipients[0]?.recipientProviderWorkspaceId,
-          senderProviderUserId: pending.senderProviderUserId,
-          settingsProviderId: pending.settingsProviderId,
-          source: pending.source,
-          tokenAddress: pending.tokenAddress,
-          workspaceProviderId: pending.workspaceProviderId,
-        })
-      : Tip.handleTipBatchRequest(env, {
-          amount: pending.amount,
-          idempotencyKey: pending.idempotencyKey,
-          memo: pending.memo,
-          provider: ctx.provider.type,
-          providerChannelId: pending.providerChannelId,
-          providerId: pending.providerId,
-          providerThreadId: pending.providerThreadId,
-          recipients: pending.recipients,
-          senderProviderUserId: pending.senderProviderUserId,
-          settingsProviderId: pending.settingsProviderId,
-          skippedRecipients: pending.skippedRecipients,
-          source: pending.source,
-          tokenAddress: pending.tokenAddress,
-          usergroupId: pending.usergroupId,
-          usergroupLabel: pending.usergroupLabel,
-          workspaceProviderId: pending.workspaceProviderId,
-        })
-  ).catch(
-    (error) =>
-      ({
-        code: 'failed',
-        message: error instanceof Error ? error.message : 'Command failed.',
-        ok: false,
-      }) satisfies Tip.TipResult,
-  )
+  const result =
+    await // A confirmed preview's skipped recipients queue only through the batch path.
+    (
+      pending.recipients.length === 1 && !pending.usergroupId && !pending.skippedRecipients?.length
+        ? Tip.handleTipRequest(env, {
+            amount: pending.amount,
+            idempotencyKey: pending.idempotencyKey,
+            memo: pending.memo,
+            provider: ctx.provider.type,
+            providerChannelId: pending.providerChannelId,
+            providerId: pending.providerId,
+            providerThreadId: pending.providerThreadId,
+            recipientProviderLabel: pending.recipients[0]?.recipientProviderLabel,
+            recipientProviderUserId: pending.recipients[0]!.recipientProviderUserId,
+            recipientProviderWorkspaceId: pending.recipients[0]?.recipientProviderWorkspaceId,
+            senderProviderUserId: pending.senderProviderUserId,
+            settingsProviderId: pending.settingsProviderId,
+            source: pending.source,
+            tokenAddress: pending.tokenAddress,
+            workspaceProviderId: pending.workspaceProviderId,
+          })
+        : Tip.handleTipBatchRequest(env, {
+            amount: pending.amount,
+            idempotencyKey: pending.idempotencyKey,
+            memo: pending.memo,
+            provider: ctx.provider.type,
+            providerChannelId: pending.providerChannelId,
+            providerId: pending.providerId,
+            providerThreadId: pending.providerThreadId,
+            recipients: pending.recipients,
+            senderProviderUserId: pending.senderProviderUserId,
+            settingsProviderId: pending.settingsProviderId,
+            skippedRecipients: pending.skippedRecipients,
+            source: pending.source,
+            tokenAddress: pending.tokenAddress,
+            usergroupId: pending.usergroupId,
+            usergroupLabel: pending.usergroupLabel,
+            workspaceProviderId: pending.workspaceProviderId,
+          })
+    ).catch(
+      (error) =>
+        ({
+          code: 'failed',
+          message: error instanceof Error ? error.message : 'Command failed.',
+          ok: false,
+        }) satisfies Tip.TipResult,
+    )
   // Only receipts use token emoji; the connect prompt and other replies must not wait on
   // emoji.list, which is slow in workspaces with many custom emoji.
   if (result.ok || ('transactionHash' in result && result.transactionHash)) await tokenEmojiNames
