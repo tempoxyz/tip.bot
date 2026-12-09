@@ -7,6 +7,7 @@ import { formatAmount } from '#/lib/format.ts'
 import * as Nanoid from '#/lib/nanoid.ts'
 import * as Tapimo from '#/lib/tapimo.ts'
 import * as Tempo from '#/lib/tempo.ts'
+import * as Timing from '#/lib/timing.ts'
 import type { DB as Database } from '#db/types.gen.ts'
 import { AbiFunction, Address, Hash, Hex } from 'ox'
 import { KeyAuthorization } from 'ox/tempo'
@@ -178,6 +179,8 @@ export async function handleTipRequest(
     workspaceProviderId?: string
   },
 ): Promise<TipResult> {
+  Timing.mark('tip_ms')
+  Timing.set('source', input.source ?? 'command')
   const db = DB.create(env.DB)
   const workspace =
     (await db
@@ -369,6 +372,9 @@ export async function handleTipBatchRequest(
     workspaceProviderId?: string
   },
 ): Promise<TipBatchResult> {
+  Timing.mark('tip_ms')
+  Timing.set('source', input.source)
+  Timing.set('recipients', input.recipients.length)
   const db = DB.create(env.DB)
   const workspace =
     (await db
@@ -1885,6 +1891,7 @@ async function submitTipBatch(
     workspace: Database.Selectable.workspace
   },
 ): Promise<TipBatchResult> {
+  Timing.mark('payment_ms')
   // Duplicates hit the unique idempotency keys on insert, which returns the existing result.
   const batchId = Nanoid.generate()
   const now = new Date().toISOString()
@@ -1975,6 +1982,7 @@ async function submitTipBatch(
         return env.DB.prepare(query.sql).bind(...query.parameters)
       }),
     )
+    Timing.mark('inserted_ms')
   } catch (error) {
     if (!isUniqueConstraintError(error)) throw error
     const existing = await getExistingTipBatchResult(env, db, input, input.tokenAddress)
@@ -1984,6 +1992,7 @@ async function submitTipBatch(
 
   try {
     const feePayerPrivateKey = Tempo.getFeePayerPrivateKey(env, input.workspace.chain_id)
+    let relayStartedAt = 0
     const account = TempoAccount.fromSecp256k1(input.accessKeyPrivateKey, {
       access: input.sender.account.address as `0x${string}`,
     })
@@ -1996,6 +2005,14 @@ async function submitTipBatch(
               transport,
               http(tempoSponsorUrl, {
                 fetchOptions: { headers: { 'tempo-api-key': env.TEMPO_API_KEY } },
+                // Times relay calls apart from the chain send that follows them.
+                onFetchRequest() {
+                  relayStartedAt = Date.now()
+                },
+                onFetchResponse() {
+                  Timing.add('relay_ms', Date.now() - relayStartedAt)
+                  Timing.add('relay_calls', 1)
+                },
                 retryCount: 0,
                 timeout: 5_000, // 5 seconds
               }),
@@ -2004,6 +2021,7 @@ async function submitTipBatch(
     const totalAmount = input.amount * input.connectedRecipients.length
     const balanceResult = await balance
     if (!balanceResult.ok) throw balanceResult.error
+    Timing.mark('balance_ms')
     if (balanceResult.value.amount < BigInt(totalAmount)) throw new InsufficientFundsError()
     // The receipt needs the token's name; fetch it while the transaction confirms.
     const tokenMetadataPromise = Tapimo.getTokenMetadata(
@@ -2064,6 +2082,8 @@ async function submitTipBatch(
       }
     })()
     if (!receipt.transactionHash) throw new Error('Tempo transaction did not return a hash.')
+    Timing.mark('sent_ms')
+    Timing.set('fee_payer', feePayer)
     const confirmedAt = new Date().toISOString()
     await env.DB.batch(
       [
@@ -2092,6 +2112,7 @@ async function submitTipBatch(
         return env.DB.prepare(query.sql).bind(...query.parameters)
       }),
     )
+    Timing.mark('confirmed_ms')
     const tokenMetadata = await tokenMetadataPromise
     return {
       amount: formatAmount(input.amount),

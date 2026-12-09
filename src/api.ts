@@ -11,6 +11,7 @@ import * as Nanoid from '#/lib/nanoid.ts'
 import * as Slack from '#/lib/slack.ts'
 import * as Tempo from '#/lib/tempo.ts'
 import * as TempoId from '#/lib/tempoId.ts'
+import * as Timing from '#/lib/timing.ts'
 import * as Tip from '#/lib/tip.ts'
 import * as Twitter from '#/lib/twitter.ts'
 import * as DB from '#db/client.ts'
@@ -682,6 +683,7 @@ export const api = new Hono<AppEnv>()
     }
   })
   .post('/api/chat/slack', async (c) => {
+    const receivedAt = Date.now()
     const request = c.req.raw
     const body = await request.text()
     if (
@@ -905,7 +907,10 @@ export const api = new Hono<AppEnv>()
         })
 
       const tasks: Promise<unknown>[] = []
-      const task = (async () => {
+      const timing = Timing.create('slash', receivedAt)
+      const task = Timing.run(timing, async () => {
+        // The handler starts as the 200 below acknowledges Slack.
+        Timing.mark('ack_ms')
         await Chat.getChat().webhooks.slack(
           new Request(request.url, {
             body,
@@ -922,7 +927,8 @@ export const api = new Hono<AppEnv>()
           },
         )
         await Promise.all(tasks)
-      })().finally(() => {
+      }).finally(() => {
+        Timing.log(timing)
         const triggerId = params.get('trigger_id')
         if (triggerId) Chat.slashCommandConversations.delete(triggerId)
       })
@@ -930,20 +936,30 @@ export const api = new Hono<AppEnv>()
       return new Response('', { status: 200 })
     }
 
-    return await Chat.getChat().webhooks.slack(
-      new Request(request.url, {
-        body,
-        headers: request.headers,
-        method: request.method,
-      }),
-      {
-        waitUntil(promise) {
-          try {
-            c.executionCtx.waitUntil(promise)
-          } catch {}
+    const tasks: Promise<unknown>[] = []
+    const timing = Timing.create('event', receivedAt)
+    const response = await Timing.run(timing, () =>
+      Chat.getChat().webhooks.slack(
+        new Request(request.url, {
+          body,
+          headers: request.headers,
+          method: request.method,
+        }),
+        {
+          waitUntil(promise) {
+            tasks.push(promise)
+            try {
+              c.executionCtx.waitUntil(promise)
+            } catch {}
+          },
         },
-      },
+      ),
     )
+    // Mentions and button clicks send tips in the background, so log once that work settles.
+    try {
+      c.executionCtx.waitUntil(Promise.allSettled(tasks).then(() => Timing.log(timing)))
+    } catch {}
+    return response
   })
   .get('/api/chat/slack/install', async (c) => {
     const redirectUri = `https://${c.env.HOST}/api/chat/slack/oauth/callback`

@@ -10,6 +10,7 @@ import * as Nanoid from '#/lib/nanoid.ts'
 import * as Slack from '#/lib/slack.ts'
 import * as Tapimo from '#/lib/tapimo.ts'
 import * as Tempo from '#/lib/tempo.ts'
+import * as Timing from '#/lib/timing.ts'
 import * as Tip from '#/lib/tip.ts'
 import { createCloudflareState } from '#/vendor/chatStateCloudflareDO.ts'
 import { createSlackAdapter } from '@chat-adapter/slack'
@@ -68,6 +69,7 @@ export function getChat() {
     return await modalSubmits[modalSubmit.data](event)
   })
   bot.onNewMention(async (thread, message) => {
+    Timing.mark('handler_ms')
     if (thread.adapter !== getSlack()) throw new Error('Provider not implemented yet.')
 
     const raw = z.parse(
@@ -301,6 +303,7 @@ export function getChat() {
     })
   })
   bot.onSlashCommand(getSlackCommand(env.HOST), async (event) => {
+    Timing.mark('handler_ms')
     if (event.adapter !== getSlack()) throw new Error('Provider not implemented yet.')
 
     const context = {
@@ -3615,6 +3618,7 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     sender.memberId,
     event.event_ts,
   ].join(':')
+  Timing.mark('recipient_ms')
   if (!recipient) {
     const result = await Tip.handleTipRequest(env, {
       amount: reactionTipConfig.amount,
@@ -5182,6 +5186,7 @@ export async function updateReactionTipAggregate(
       await response.json(),
     )
     if (!json.ok) throw Slack.slackApiError('chat.update', json.error)
+    Timing.mark('receipt_ms')
     await db
       .updateTable('reaction_tip_thread')
       .set({ updated_at: new Date().toISOString() })
@@ -5212,6 +5217,7 @@ export async function updateReactionTipAggregate(
     await response.json(),
   )
   if (!json.ok || !json.ts) throw Slack.slackApiError('chat.postMessage', json.error)
+  Timing.mark('receipt_ms')
 
   const now = new Date().toISOString()
   try {
@@ -6278,6 +6284,7 @@ export async function sendSlackTip(
   pending: PendingSlackTip,
   options: { insufficientFundsThreadTs?: string; mention?: boolean } = {},
 ) {
+  Timing.mark('recipient_ms')
   // Loads the workspace's token emoji while the payment sends, so the receipt post skips
   // emoji.list. getTokenEmojiNames never rejects.
   const tokenEmojiNames = getSlack()
@@ -7315,6 +7322,7 @@ async function postSlackReceiptMessage(
     await response.json(),
   )
   if (!json.ok) throw Slack.slackApiError(method, json.error)
+  Timing.mark('receipt_ms')
   if (method === 'chat.postMessage' && json.ts)
     await recordSlackReceiptMessageForTransaction(ctx.db, {
       channelId: event.channel.id.replace(/^slack:/, ''),

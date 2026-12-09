@@ -457,6 +457,7 @@ test('/tip airdrop claim closes airdrop when creator payment cannot be sent', as
 describe('/tip @account', () => {
   test('sends tip', async () => {
     await connectTipAccounts()
+    const log = vi.spyOn(console, 'log')
 
     const response = await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
     const tip = await db
@@ -486,6 +487,28 @@ describe('/tip @account', () => {
       sender_provider_user_id: Constants.slack.adminUserId,
     })
     expect(tip.confirmed_at).toEqual(expect.any(String))
+    // Each tip logs when it reached each phase, in order, for production latency checks.
+    const timing = await vi.waitFor(() => {
+      const call = log.mock.calls.find(
+        ([value]) => (value as { message?: string } | undefined)?.message === 'tip timing',
+      )
+      if (!call) throw new Error('No tip timing log yet.')
+      return call[0] as Record<string, number | string>
+    })
+    expect(timing).toMatchObject({ entry: 'slash', fee_payer: 'sponsor', source: 'command' })
+    const phases = [
+      'ack_ms',
+      'handler_ms',
+      'recipient_ms',
+      'tip_ms',
+      'payment_ms',
+      'sent_ms',
+      'confirmed_ms',
+      'receipt_ms',
+      'total_ms',
+    ].map((name) => timing[name])
+    expect(phases).toEqual([...phases].sort((a, b) => Number(a) - Number(b)))
+    expect(phases.every((value) => typeof value === 'number')).toBe(true)
   }, 20_000) // 20 seconds
 
   test('sends tip with memo', async () => {
@@ -9721,7 +9744,11 @@ async function postSlackReaction(options: {
   userId: string
 }) {
   const send = vi.spyOn(env.SLACK_REACTION_QUEUE, 'send').mockImplementation(async (reaction) => {
-    await processSlackReactionMessage({ body: reaction } as Message<Slack.ReactionEvent>)
+    await processSlackReactionMessage({
+      attempts: 1,
+      body: reaction,
+      timestamp: new Date(),
+    } as Message<Slack.ReactionEvent>)
     return { metadata: { metrics: { backlogBytes: 0, backlogCount: 0 } } }
   })
   const body = JSON.stringify({
