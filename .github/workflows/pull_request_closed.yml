@@ -20,6 +20,9 @@ jobs:
     name: Closed
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # secure-runner requests an OIDC token for its egress policy.
+    permissions:
+      id-token: write
     steps:
       - name: Secure runner
         uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
