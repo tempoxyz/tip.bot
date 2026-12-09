@@ -1355,7 +1355,7 @@ async function linkAccount(
         const installation = await Chat.getSlack().getInstallation(pending.providerId)
         if (!installation) return
         await Chat.getSlack().withBotToken(installation.botToken, () =>
-          Chat.sendPendingSlackTip(pending, {
+          Chat.sendConnectedSlackTip(pending, {
             fullName: '',
             isBot: false,
             isMe: false,

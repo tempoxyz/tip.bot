@@ -1347,6 +1347,31 @@ describe('/tip @account', () => {
       recipients: [{ recipientProviderUserId: Constants.slack.memberUserId }],
       senderProviderUserId: Constants.slack.adminUserId,
     })
+
+    // Cancel drops the tip, so finishing the connect afterwards sends nothing.
+    const cancelResponse = await postSlackInteraction({
+      actions: [{ action_id: 'connect_cancel', type: 'button' }],
+      channel: { id: Constants.slack.channelId },
+      container: {
+        channel_id: Constants.slack.channelId,
+        is_ephemeral: true,
+        message_ts: '1700000000.000100',
+        type: 'message',
+      },
+      message: { ts: '1700000000.000100' },
+      team: { id: providerId },
+      trigger_id: 'connect-cancel-trigger',
+      type: 'block_actions',
+      user: { id: Constants.slack.adminUserId, name: Constants.slack.adminUserName },
+    })
+    const cancelled = await db
+      .selectFrom('account_link_token')
+      .select('pending_tip')
+      .where('id', '=', link.id)
+      .executeTakeFirstOrThrow()
+
+    expect(cancelResponse.status).toBe(200)
+    expect(cancelled.pending_tip).toBeNull()
   })
 
   test('shows connect action without waiting on emoji.list', async () => {
