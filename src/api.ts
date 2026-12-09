@@ -861,34 +861,18 @@ export const api = new Hono<AppEnv>()
         const installation = await Chat.getSlack().getInstallation(teamId)
         if (!installation) return false
 
-        const infoBody = new URLSearchParams()
-        infoBody.set('channel', channelId)
-        const response = await Chat.getSlack().withBotToken(installation.botToken, () =>
-          fetch(`${c.env.SLACK_API_URL}/conversations.info`, {
-            body: infoBody,
-            headers: { authorization: `Bearer ${installation.botToken}` },
-            method: 'POST',
-          }),
-        )
-        const json = z.parse(
-          z.object({
-            channel: z
-              .object({
-                is_ext_shared: z.boolean().optional(),
-                is_member: z.boolean().optional(),
-                is_org_shared: z.boolean().optional(),
-                is_shared: z.boolean().optional(),
-              })
-              .optional(),
-            error: z.string().optional(),
-            ok: z.boolean().optional(),
-          }),
-          await response.json(),
-        )
-        if (!json.ok) return false
-        if (json.channel?.is_ext_shared || json.channel?.is_org_shared || json.channel?.is_shared)
-          return false
-        return json.channel?.is_member === false
+        const conversation = await Slack.getConversationInfo({
+          apiUrl: c.env.SLACK_API_URL,
+          botToken: installation.botToken,
+          channelId,
+          withBotToken: (botToken, fn) => Chat.getSlack().withBotToken(botToken, fn),
+        })
+        if (!conversation.isShared && !conversation.isOrgShared && conversation.isMember === false)
+          return true
+        // The tip handler reuses this lookup instead of calling conversations.info again.
+        const triggerId = params.get('trigger_id')
+        if (triggerId) Chat.slashCommandConversations.set(triggerId, conversation)
+        return false
       })()
       if (botMissingFromChannel)
         return c.json({
@@ -928,7 +912,10 @@ export const api = new Hono<AppEnv>()
           },
         )
         await Promise.all(tasks)
-      })()
+      })().finally(() => {
+        const triggerId = params.get('trigger_id')
+        if (triggerId) Chat.slashCommandConversations.delete(triggerId)
+      })
       c.executionCtx.waitUntil(task)
       return new Response('', { status: 200 })
     }

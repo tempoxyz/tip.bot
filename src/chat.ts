@@ -186,6 +186,7 @@ export function getChat() {
           externalSlackConnect: true,
           provider: { id: slackConnectActor.providerId, type: 'slack' },
           settingsProviderId: providerId,
+          conversation: slackConnectActor.conversation,
           text: Slack.parseMentionTipText(mentionText) ?? '',
           threadTs: privateThreadTs,
           defaultTip: {
@@ -208,6 +209,7 @@ export function getChat() {
     }
 
     const context = {
+      conversation: slackConnectActor.conversation,
       db: DB.create(env.DB),
       provider: { id: providerId, type: 'slack' },
       text: Slack.parseMentionTipText(mentionText) ?? '',
@@ -283,6 +285,7 @@ export function getChat() {
     if (event.adapter !== getSlack()) throw new Error('Provider not implemented yet.')
 
     const context = {
+      conversation: event.triggerId ? slashCommandConversations.get(event.triggerId) : undefined,
       db: DB.create(env.DB),
       provider: getProvider(event),
       text: event.text.trim(),
@@ -2258,6 +2261,7 @@ const handlers = {
       Boolean(parsed.usergroups?.length) ||
       (await (async () => {
         // Single-recipient Slack Connect tips still need workspace-safe recipient resolution.
+        if (ctx.conversation) return ctx.conversation.isShared
         const installation = await getSlack().getInstallation(
           ctx.channelProviderId ?? ctx.provider.id,
         )
@@ -2325,6 +2329,12 @@ const handlers = {
       }).catch(() => {
         // Best effort only. Payment flow must not depend on Slack assistant UI.
       })
+    // Loads the workspace's token emoji while the payment sends, so the receipt post skips
+    // emoji.list. getTokenEmojiNames never rejects.
+    const tokenEmojiNames = getSlack()
+      .getInstallation(ctx.channelProviderId ?? ctx.provider.id)
+      .then((installation) => installation && getTokenEmojiNames(installation.botToken))
+      .catch(() => null)
     try {
       const result = await (
         plan.recipients.length === 1 && !plan.usergroupId
@@ -2371,6 +2381,7 @@ const handlers = {
             ok: false,
           }) satisfies Tip.TipResult,
       )
+      await tokenEmojiNames
 
       if (result.ok && 'recipients' in result) {
         await postTipResult(event, ctx, result, {
@@ -2552,6 +2563,7 @@ const workspaceSettingsAccountAddressAllowlist = [
 type HandlerContext = {
   allowUninstalledWorkspaceCreate?: boolean
   channelProviderId?: string
+  conversation?: Awaited<ReturnType<typeof Slack.getConversationInfo>>
   defaultTip?: {
     idempotencyKey: string
     insufficientFundsThreadTs?: string
@@ -2676,6 +2688,11 @@ export const receiptBoostIdempotencyPrefix = 'boost:'
 const receiptBoostReaction = getReceiptBoostReaction(env.HOST)
 // Workspace `tipbot_*` custom emoji names by bot token, refreshed after 10 minutes
 const tokenEmojiCache = new Map<string, { emojiNames: ReadonlySet<string>; expiresAt: number }>()
+// Channel lookups the slash-command HTTP handler already made, by trigger id, for the tip handler
+export const slashCommandConversations = new Map<
+  string,
+  Awaited<ReturnType<typeof Slack.getConversationInfo>>
+>()
 
 export function isTipAskIdempotencyKey(value: string) {
   return value.startsWith(tipAskIdempotencyPrefix)

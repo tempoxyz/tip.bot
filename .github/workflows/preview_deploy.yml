@@ -418,7 +418,8 @@ jobs:
           API="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/d1/database"
           D1_ID=$(curl -fsS -H "$AUTH" "${API}?name=${PREVIEW_NAME}" | jq -r --arg name "$PREVIEW_NAME" '.result[] | select(.name == $name) | .uuid // empty' | head -1)
           if [ -z "$D1_ID" ]; then
-            D1_ID=$(curl -fsS -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" -d "{\"name\":\"${PREVIEW_NAME}\"}" | jq -r '.result.uuid')
+            # ENAM matches production's D1, so preview latency reflects production's.
+            D1_ID=$(curl -fsS -X POST -H "$AUTH" -H "Content-Type: application/json" "$API" -d "{\"name\":\"${PREVIEW_NAME}\",\"primary_location_hint\":\"enam\"}" | jq -r '.result.uuid')
           fi
           echo "id=$D1_ID" >> "$GITHUB_OUTPUT"
 

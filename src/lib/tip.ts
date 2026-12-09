@@ -243,29 +243,27 @@ export async function handleTipRequest(
       ok: false,
     }
 
-  const existing = await getExistingTipResult(env, db, input, tokenAddress)
+  // Each D1 query is a network round trip, so read everything the tip needs at once.
+  const [existing, existingPending, sender, recipient, accessKeys] = await Promise.all([
+    getExistingTipResult(env, db, input, tokenAddress),
+    getExistingPendingTipResult(env, db, input, tokenAddress),
+    getConnectedMember(db, workspace.id, input.senderProviderUserId),
+    getConnectedRecipient(db, workspace, input.provider, {
+      recipientProviderUserId: input.recipientProviderUserId,
+      recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
+    }),
+    selectAccessKeys(db, {
+      chainId: executionWorkspace.chain_id,
+      providerUserId: input.senderProviderUserId,
+      workspaceId: workspace.id,
+    }),
+  ])
   if (existing) return existing
-  const existingPending = await getExistingPendingTipResult(env, db, input, tokenAddress)
   if (existingPending) return existingPending
-
-  const sender = await getConnectedMember(db, workspace.id, input.senderProviderUserId)
   if (!sender) return { code: 'sender_unconnected', ok: false }
-  const recipient = await getConnectedRecipient(db, workspace, input.provider, {
-    recipientProviderUserId: input.recipientProviderUserId,
-    recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
-  })
   if (recipient?.account.id === sender.account.id) return { code: 'self_tip', ok: false }
   const { accessKey, trackedAccessKeyLimitExceeded } = await (async () => {
     // Pick the newest reusable access key that can cover this tip.
-    const accessKeys = await db
-      .selectFrom('access_key')
-      .selectAll()
-      .where('account_id', '=', sender.account.id)
-      .where('chain_id', '=', executionWorkspace.chain_id)
-      .where('revoked_at', 'is', null)
-      .where('expires_at', '>', new Date().toISOString())
-      .orderBy('created_at', 'desc')
-      .execute()
     let trackedAccessKeyLimitExceeded = false
     let accessKey: Database.Selectable.access_key | undefined
     for (const row of accessKeys) {
@@ -443,34 +441,36 @@ export async function handleTipBatchRequest(
       ok: false,
     }
 
-  const existing = await getExistingTipBatchResult(env, db, input, tokenAddress)
+  // Each D1 query is a network round trip, so read everything the tips need at once.
+  const [existing, sender, recipientMembers, accessKeys] = await Promise.all([
+    getExistingTipBatchResult(env, db, input, tokenAddress),
+    getConnectedMember(db, workspace.id, input.senderProviderUserId),
+    Promise.all(
+      recipients.map((recipient) =>
+        getConnectedRecipient(db, workspace, input.provider, recipient),
+      ),
+    ),
+    selectAccessKeys(db, {
+      chainId: executionWorkspace.chain_id,
+      providerUserId: input.senderProviderUserId,
+      workspaceId: workspace.id,
+    }),
+  ])
   if (existing) return existing
-
-  const sender = await getConnectedMember(db, workspace.id, input.senderProviderUserId)
   if (!sender) return { code: 'sender_unconnected', ok: false }
   const connectedRecipients = [] as ConnectedMember[]
-  for (const recipient of recipients) {
-    const connected = await getConnectedRecipient(db, workspace, input.provider, recipient)
+  for (const [index, connected] of recipientMembers.entries()) {
     if (connected?.account.id === sender.account.id) return { code: 'self_tip', ok: false }
     if (!connected)
       return {
         code: 'recipient_unconnected',
         ok: false,
-        recipientProviderUserId: recipient.recipientProviderUserId,
+        recipientProviderUserId: recipients[index]!.recipientProviderUserId,
         senderProviderUserId: input.senderProviderUserId,
       }
     connectedRecipients.push(connected)
   }
 
-  const accessKeys = await db
-    .selectFrom('access_key')
-    .selectAll()
-    .where('account_id', '=', sender.account.id)
-    .where('chain_id', '=', executionWorkspace.chain_id)
-    .where('revoked_at', 'is', null)
-    .where('expires_at', '>', new Date().toISOString())
-    .orderBy('created_at', 'desc')
-    .execute()
   let accessKey: Database.Selectable.access_key | undefined
   for (const row of accessKeys) {
     const authorization = KeyAuthorization.fromRpc(JSON.parse(row.authorization) as never)
@@ -1857,9 +1857,7 @@ async function submitTipBatch(
     workspace: Database.Selectable.workspace
   },
 ): Promise<TipBatchResult> {
-  const existing = await getExistingTipBatchResult(env, db, input, input.tokenAddress)
-  if (existing) return existing
-
+  // Duplicates hit the unique idempotency keys on insert, which returns the existing result.
   const batchId = Nanoid.generate()
   const now = new Date().toISOString()
   const tipRows = await Promise.all(
@@ -1901,10 +1899,22 @@ async function submitTipBatch(
       } satisfies Database.Insertable.tip
     }),
   )
+  const chain = Tempo.getChain(input.workspace.chain_id)
+  const transport = http(Tempo.getRpcUrl(env, input.workspace.chain_id))
+  const client = createClient({ chain, transport })
+  // Reads the balance while the rows are written; a failed read fails the tip below.
+  const balance = Actions.token
+    .getBalance(client, {
+      account: input.sender.account.address as Address.Address,
+      token: input.tokenAddress as Address.Address,
+    })
+    .then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ error, ok: false as const }),
+    )
   try {
-    await db
-      .insertInto('tip_batch')
-      .values({
+    const statements = [
+      db.insertInto('tip_batch').values({
         amount_each: input.amount,
         created_at: now,
         failure_reason: null,
@@ -1918,21 +1928,25 @@ async function submitTipBatch(
         recipient_count: input.connectedRecipients.length,
         sender_member_id: input.sender.member.id,
         source: input.source,
-        status: 'pending',
+        status: 'submitting',
         token_address: input.tokenAddress,
         total_amount: input.amount * input.connectedRecipients.length,
         updated_at: now,
         workspace_id: input.workspace.id,
-      })
-      .execute()
-    for (let index = 0; index < tipRows.length; index += 4) {
+      }),
       // D1 has a low SQL variable limit; each tip row has many columns, so keep multi-row inserts
       // small even when a group tip has up to 100 paid recipients.
-      await db
-        .insertInto('tip')
-        .values(tipRows.slice(index, index + 4))
-        .execute()
-    }
+      ...Array.from({ length: Math.ceil(tipRows.length / 4) }, (_, index) =>
+        db.insertInto('tip').values(tipRows.slice(index * 4, index * 4 + 4)),
+      ),
+    ]
+    // One D1 batch writes every row in one round trip and one transaction.
+    await env.DB.batch(
+      statements.map((statement) => {
+        const query = statement.compile()
+        return env.DB.prepare(query.sql).bind(...query.parameters)
+      }),
+    )
   } catch (error) {
     if (!isUniqueConstraintError(error)) throw error
     const existing = await getExistingTipBatchResult(env, db, input, input.tokenAddress)
@@ -1941,20 +1955,9 @@ async function submitTipBatch(
   }
 
   try {
-    await db
-      .updateTable('tip_batch')
-      .set({ status: 'submitting', updated_at: new Date().toISOString() })
-      .where('id', '=', batchId)
-      .execute()
     const feePayerPrivateKey = Tempo.getFeePayerPrivateKey(env, input.workspace.chain_id)
     const account = TempoAccount.fromSecp256k1(input.accessKeyPrivateKey, {
       access: input.sender.account.address as `0x${string}`,
-    })
-    const chain = Tempo.getChain(input.workspace.chain_id)
-    const transport = http(Tempo.getRpcUrl(env, input.workspace.chain_id))
-    const client = createClient({
-      chain,
-      transport,
     })
     const sponsorClient =
       input.workspace.chain_id === Tempo.chainLookup.localnet
@@ -1971,11 +1974,11 @@ async function submitTipBatch(
             ),
           })
     const totalAmount = input.amount * input.connectedRecipients.length
-    const balance = await Actions.token.getBalance(client, {
-      account: input.sender.account.address as Address.Address,
-      token: input.tokenAddress as Address.Address,
-    })
-    if (balance.amount < BigInt(totalAmount)) throw new InsufficientFundsError()
+    const balanceResult = await balance
+    if (!balanceResult.ok) throw balanceResult.error
+    if (balanceResult.value.amount < BigInt(totalAmount)) throw new InsufficientFundsError()
+    // The receipt needs the token's name; fetch it while the transaction confirms.
+    const tokenMetadata = Tapimo.getTokenMetadata(env, input.workspace.chain_id, input.tokenAddress)
 
     const calls = input.connectedRecipients.map((recipient) =>
       Actions.token.transfer.call({
@@ -2029,37 +2032,35 @@ async function submitTipBatch(
       }
     })()
     if (!receipt.transactionHash) throw new Error('Tempo transaction did not return a hash.')
-    await db
-      .updateTable('tip_batch')
-      .set({
-        status: 'confirmed',
-        transaction_hash: receipt.transactionHash,
-        updated_at: new Date().toISOString(),
-      })
-      .where('id', '=', batchId)
-      .execute()
-    await db
-      .updateTable('tip')
-      .set({
-        confirmed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .where('batch_id', '=', batchId)
-      .execute()
-    if (input.accessKeyId && !input.authorizationUsedAt)
-      await db
-        .updateTable('access_key')
-        .set({
-          authorization_used_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .where('id', '=', input.accessKeyId)
-        .execute()
-    const tokenMetadata = await Tapimo.getTokenMetadata(
-      env,
-      input.workspace.chain_id,
-      input.tokenAddress,
+    const confirmedAt = new Date().toISOString()
+    await env.DB.batch(
+      [
+        db
+          .updateTable('tip_batch')
+          .set({
+            status: 'confirmed',
+            transaction_hash: receipt.transactionHash,
+            updated_at: confirmedAt,
+          })
+          .where('id', '=', batchId),
+        db
+          .updateTable('tip')
+          .set({ confirmed_at: confirmedAt, updated_at: confirmedAt })
+          .where('batch_id', '=', batchId),
+        ...(input.accessKeyId && !input.authorizationUsedAt
+          ? [
+              db
+                .updateTable('access_key')
+                .set({ authorization_used_at: confirmedAt, updated_at: confirmedAt })
+                .where('id', '=', input.accessKeyId),
+            ]
+          : []),
+      ].map((statement) => {
+        const query = statement.compile()
+        return env.DB.prepare(query.sql).bind(...query.parameters)
+      }),
     )
+    const { currency, symbol } = await tokenMetadata
     return {
       amount: formatAmount(input.amount),
       chainId: input.workspace.chain_id,
@@ -2077,8 +2078,8 @@ async function submitTipBatch(
       senderProviderUserId: input.senderProviderUserId,
       skippedRecipients: input.skippedRecipients,
       status: 'sent',
-      tokenCurrency: tokenMetadata.currency,
-      tokenSymbol: tokenMetadata.symbol,
+      tokenCurrency: currency,
+      tokenSymbol: symbol,
       transactionHash: receipt.transactionHash,
     }
   } catch (error) {
@@ -2354,4 +2355,27 @@ function describeError(error: unknown) {
     current = value.cause
   }
   return JSON.stringify(causes)
+}
+
+async function selectAccessKeys(
+  db: DB.Type,
+  input: { chainId: number; providerUserId: string; workspaceId: string },
+) {
+  // Selects through the sender's member, so it runs alongside the sender lookup.
+  return await db
+    .selectFrom('access_key')
+    .selectAll()
+    .where('account_id', 'in', (eb) =>
+      eb
+        .selectFrom('member')
+        .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
+        .select('provider_identity.account_id')
+        .where('member.workspace_id', '=', input.workspaceId)
+        .where('member.provider_user_id', '=', input.providerUserId),
+    )
+    .where('chain_id', '=', input.chainId)
+    .where('revoked_at', 'is', null)
+    .where('expires_at', '>', new Date().toISOString())
+    .orderBy('created_at', 'desc')
+    .execute()
 }
