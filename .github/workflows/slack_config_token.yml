@@ -1,0 +1,74 @@
+name: Slack Config Token
+
+# The only workflow that rotates the Slack app configuration token. Slack
+# invalidates a refresh token once it is used, and GitHub reads repository
+# secrets when a run is queued, so any second workflow that rotated would hold
+# a stale refresh token whenever another run rotated after it queued. This one
+# rotates every 4 hours and stores both tokens. An access token lasts 12 hours,
+# so every other workflow uses SLACK_CONFIG_ACCESS_TOKEN as it was when its run
+# queued, with at least 8 hours left, and never rotates.
+#
+# To recover after an invalid_refresh_token failure, generate a new app
+# configuration token at https://api.slack.com/apps, store its refresh and
+# access tokens as the repository secrets SLACK_CONFIG_REFRESH_TOKEN and
+# SLACK_CONFIG_ACCESS_TOKEN, then rerun failed jobs.
+on:
+  schedule:
+    - cron: '17 */4 * * *' # Every 4 hours
+  workflow_dispatch:
+
+# A run queued behind another holds the refresh token the first one used, so
+# it fails without rotating and leaves the stored tokens intact.
+concurrency:
+  group: slack_config_token
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  rotate:
+    name: Rotate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+
+      # Authorization is the slack-config trust policy in .github/sts/.
+      - name: Mint GitHub token
+        id: github_token
+        uses: tempoxyz/gh-actions/actions/github-sts@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        with:
+          policy: slack-config
+
+      - name: Rotate Slack config token
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ steps.github_token.outputs.token }}
+          SLACK_CONFIG_REFRESH_TOKEN: ${{ secrets.SLACK_CONFIG_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SLACK_CONFIG_REFRESH_TOKEN" ]; then
+            echo "::error::Missing the SLACK_CONFIG_REFRESH_TOKEN repository secret."
+            exit 1
+          fi
+          gh api --silent "repos/${GH_REPO}/actions/secrets/public-key" || {
+            echo "::error::GitHub token cannot read repository Actions secrets. Confirm the slack-config trust policy grants secrets: write and the STS app installation holds the repository Secrets permission."
+            exit 1
+          }
+          RESPONSE=$(curl -fsS -X POST https://slack.com/api/tooling.tokens.rotate \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "refresh_token=${SLACK_CONFIG_REFRESH_TOKEN}")
+          if [ "$(echo "$RESPONSE" | jq -r '.ok')" != "true" ]; then
+            echo "$RESPONSE" | jq '{ok,error,errors}'
+            exit 1
+          fi
+          TOKEN=$(echo "$RESPONSE" | jq -r '.token')
+          REFRESH_TOKEN=$(echo "$RESPONSE" | jq -r '.refresh_token')
+          echo "::add-mask::$TOKEN"
+          echo "::add-mask::$REFRESH_TOKEN"
+          # The refresh token first: Slack has already invalidated the old one.
+          printf '%s' "$REFRESH_TOKEN" | gh secret set SLACK_CONFIG_REFRESH_TOKEN
+          printf '%s' "$TOKEN" | gh secret set SLACK_CONFIG_ACCESS_TOKEN

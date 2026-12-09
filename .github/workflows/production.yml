@@ -136,9 +136,6 @@ jobs:
     needs: deploy
     runs-on: ubuntu-latest
     environment: production
-    concurrency:
-      group: slack-config-ci
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -154,15 +151,8 @@ jobs:
       - name: Setup pnpm
         uses: $/.github/actions/setup-pnpm
 
-      - name: Setup Slack config token
-        id: slack_token
-        uses: $/.github/actions/setup-slack-config-token
-        with:
-          slack-config-refresh-token: ${{ secrets.SLACK_CONFIG_REFRESH_TOKEN }}
-          slack-config-access-token: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
-
       - name: Update Slack production app
         env:
           SLACK_APP_ID: ${{ vars.SLACK_APP_ID }}
-          SLACK_CONFIG_ACCESS_TOKEN: ${{ steps.slack_token.outputs.token }}
+          SLACK_CONFIG_ACCESS_TOKEN: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
         run: pnpm slack:app update production tip.bot "$SLACK_APP_ID"

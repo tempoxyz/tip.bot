@@ -64,14 +64,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Slack config token
-        id: slack_token
-        continue-on-error: true
-        uses: $/.github/actions/setup-slack-config-token
-        with:
-          slack-config-refresh-token: ${{ secrets.SLACK_CONFIG_REFRESH_TOKEN }}
-          slack-config-access-token: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
-
       # Cloudflare STS mints the token under tip.bot's `preview-sweep` policy,
       # which admits only this job of main's preview_sweep.yml, on its schedule
       # or a repository dispatch, in the preview environment. It serves only
@@ -89,7 +81,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.cloudflare.outputs.account-id }}
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
           GH_TOKEN: ${{ github.token }}
-          SLACK_CONFIG_ACCESS_TOKEN: ${{ steps.slack_token.outputs.token }}
+          SLACK_CONFIG_ACCESS_TOKEN: ${{ secrets.SLACK_CONFIG_ACCESS_TOKEN }}
         run: |
           if [ -z "$SLACK_CONFIG_ACCESS_TOKEN" ]; then
             echo "Slack config token unavailable; skipping Slack app cleanup."
