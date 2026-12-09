@@ -226,12 +226,17 @@ export function formatTokenAmount(
   input: { amount: string; currency: string; isDefaultToken: boolean; symbol: string },
   emojiNames: ReadonlySet<string>,
 ) {
-  const emoji = tokenIcons.find(
-    (token) => token.symbol.toLowerCase() === input.symbol.toLowerCase(),
-  )?.emoji
-  if (input.isDefaultToken && !(emoji && emojiNames.has(emoji)))
+  if (input.isDefaultToken && !tokenEmoji(input.symbol, emojiNames))
     return formatCurrencyAmount(input.amount, input.currency)
   return `${formatCurrencyAmount(input.amount, input.currency)} ${input.symbol}`
+}
+
+/** Returns a token's `:tipbot_*:` emoji when the workspace added it. */
+export function tokenEmoji(symbol: string, emojiNames: ReadonlySet<string>) {
+  const emoji = tokenIcons.find(
+    (token) => token.symbol.toLowerCase() === symbol.toLowerCase(),
+  )?.emoji
+  return emoji && emojiNames.has(emoji) ? `:${emoji}:` : undefined
 }
 
 /**
@@ -592,6 +597,7 @@ export async function verifySlackSignature(input: {
 export async function publishHome(input: {
   env: Env
   getInstallation: (teamId: string) => Promise<{ botToken: string } | null | undefined>
+  getTokenEmojiNames: (botToken: string) => Promise<ReadonlySet<string>>
   initializeChat: () => Promise<unknown>
   publishHomeView: (slackUserId: string, view: Record<string, unknown>) => Promise<unknown>
   slackUserId: string
@@ -606,6 +612,7 @@ export async function publishHome(input: {
   if (!installation) return
 
   const view = await buildHomeView({
+    emojiNames: await input.getTokenEmojiNames(installation.botToken),
     env: input.env,
     slackUserId: input.slackUserId,
     teamId: input.teamId,
@@ -616,6 +623,7 @@ export async function publishHome(input: {
 }
 
 async function buildHomeView(input: {
+  emojiNames: ReadonlySet<string>
   env: Env
   slackUserId: string
   teamId: string
@@ -855,7 +863,7 @@ async function buildHomeView(input: {
         return a.balance > b.balance ? -1 : 1
       })
       .map((b) => ({
-        text: `*${b.label}*\n${formatCurrencyAmount(formatAmount(Number(b.balance)), 'USD')}`,
+        text: `*${[tokenEmoji(b.label, input.emojiNames), b.label].filter(Boolean).join(' ')}*\n${formatCurrencyAmount(formatAmount(Number(b.balance)), 'USD')}`,
         type: 'mrkdwn',
       }))
 
@@ -919,7 +927,7 @@ async function buildHomeView(input: {
         if (diffMs < dayMs) return `${Math.floor(diffMs / hourMs)}h ago`
         return `${Math.floor(diffMs / dayMs)}d ago`
       })()
-      return `${direction} ${counterparty} ${amount} ${token.symbol}${memo} · ${timestamp}${status}${receipt}`
+      return `${direction} ${counterparty} ${withTokenEmoji(`${amount} ${token.symbol}`, input.emojiNames)}${memo} · ${timestamp}${status}${receipt}`
     })
     const recentText =
       recentLines.length > 0
@@ -1069,10 +1077,14 @@ function tokenIcon(symbol: string) {
   return tokenIcons.find((token) => token.symbol.toLowerCase() === symbol.toLowerCase())!
 }
 
-function withTokenEmoji(text: string, emojiNames: ReadonlySet<string>) {
+/**
+ * Replaces token symbols shown after an amount (e.g. `$1 OUSD`) with the workspace's `tipbot_*`
+ * emoji, for text Slack shows without withTokenIcons, such as plain-text messages and cards.
+ */
+export function withTokenEmoji(text: string, emojiNames: ReadonlySet<string>) {
   return text.replace(tokenSymbolPattern, (match, symbol?: string) => {
-    if (!symbol || !emojiNames.has(tokenIcon(symbol).emoji)) return match
-    return `:${tokenIcon(symbol).emoji}:`
+    if (!symbol) return match
+    return tokenEmoji(symbol, emojiNames) ?? match
   })
 }
 

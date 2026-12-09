@@ -5482,6 +5482,41 @@ test('reaction tipping sends default tip and updates aggregate thread reply', as
   )
 })
 
+test('reaction tip summary shows the default token emoji when the workspace has it', async () => {
+  // A bot token no other test uses, so the token emoji cache misses and emoji.list runs.
+  await Chat.getSlack().setInstallation(providerId, {
+    botToken: 'member',
+    botUserId: Constants.slack.botUserId,
+    teamName: Constants.slack.teamName,
+  })
+  const fetchOriginal = globalThis.fetch
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith('/emoji.list'))
+      return Promise.resolve(Response.json({ emoji: { tipbot_pathusd: 'https://x' }, ok: true }))
+    return fetchOriginal(input, init)
+  })
+  await connectTipAccounts()
+  const channelId = await createSlackTestChannel('rte')
+  const message = await memberSlack.chat.postMessage({ channel: channelId, text: 'nice work' })
+  if (!message.ts) throw new Error('Expected Slack message timestamp.')
+
+  const response = await postSlackReaction({
+    channelId,
+    messageTs: message.ts,
+    reaction: 'money_with_wings',
+    userId: Constants.slack.adminUserId,
+  })
+
+  expect(response.status).toBe(200)
+  await expectSlackThreadMessage(
+    message.ts,
+    `• :money_with_wings: <@${Constants.slack.adminUserId}> tipped $0.001 :tipbot_pathusd: · <`,
+    { channelId, wait: true },
+  )
+  fetchSpy.mockRestore()
+})
+
 for (const reactionTipCase of [
   { amountText: '$0.01', emoji: 'dollar' },
   { amountText: '$0.10', emoji: 'moneybag' },

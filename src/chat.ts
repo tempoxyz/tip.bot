@@ -1014,11 +1014,15 @@ const modalSubmits = {
       updated_at: now.toISOString(),
       workspace_id: workspace.id,
     } satisfies DB_gen.Insertable.tip_airdrop
-    const message = await tipAirdropMessage(db, {
-      ...tipAirdrop,
-      claimed_provider_user_ids: [],
-      workspace_default_token_address: workspace.default_token_address,
-    })
+    const message = await tipAirdropMessage(
+      db,
+      {
+        ...tipAirdrop,
+        claimed_provider_user_ids: [],
+        workspace_default_token_address: workspace.default_token_address,
+      },
+      await getTokenEmojiNames(installation.botToken),
+    )
     const body = new URLSearchParams()
     body.set('blocks', JSON.stringify(message.blocks))
     body.set('channel', metadata.channelId)
@@ -1027,7 +1031,7 @@ const modalSubmits = {
     body.set('unfurl_links', 'false')
     body.set('unfurl_media', 'false')
     const response = await getSlack().withBotToken(installation.botToken, () =>
-      fetch(`${env.SLACK_API_URL}/chat.postMessage`, {
+      fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.postMessage`, {
         body,
         headers: { authorization: `Bearer ${installation.botToken}` },
         method: 'POST',
@@ -1109,12 +1113,16 @@ const modalSubmits = {
       winning_ticket_number: null,
       workspace_id: workspace.id,
     } satisfies DB_gen.Insertable.tip_raffle
-    const message = await tipRaffleMessage(db, {
-      ...tipRaffle,
-      creator_provider_user_id: event.user.userId,
-      winner_provider_user_id: null,
-      workspace_default_token_address: workspace.default_token_address,
-    })
+    const message = await tipRaffleMessage(
+      db,
+      {
+        ...tipRaffle,
+        creator_provider_user_id: event.user.userId,
+        winner_provider_user_id: null,
+        workspace_default_token_address: workspace.default_token_address,
+      },
+      await getTokenEmojiNames(installation.botToken),
+    )
     const body = new URLSearchParams()
     body.set('blocks', JSON.stringify(message.blocks))
     body.set('channel', metadata.channelId)
@@ -1506,12 +1514,16 @@ const handlers = {
       updated_at: now,
       workspace_id: workspace.id,
     } satisfies DB_gen.Insertable.tip_ask
-    const message = await tipAskMessage(ctx.db, {
-      ...tipAsk,
-      image_files: ctx.tipAskImageFiles ?? [],
-      requester_provider_user_id: event.user.userId,
-      workspace_default_token_address: workspace.default_token_address,
-    })
+    const message = await tipAskMessage(
+      ctx.db,
+      {
+        ...tipAsk,
+        image_files: ctx.tipAskImageFiles ?? [],
+        requester_provider_user_id: event.user.userId,
+        workspace_default_token_address: workspace.default_token_address,
+      },
+      await getTokenEmojiNames(installation.botToken),
+    )
     const body = new URLSearchParams()
     body.set('blocks', JSON.stringify(message.blocks))
     body.set('channel', Slack.getChannelId(event.channel.id))
@@ -1653,9 +1665,16 @@ const handlers = {
           )
         })()
 
+    const installation = await getSlack().getInstallation(ctx.channelProviderId ?? ctx.provider.id)
+    const emojiNames = installation
+      ? await getTokenEmojiNames(installation.botToken)
+      : new Set<string>()
     const lines = balances
       .filter((b) => b.balance > 0n)
-      .map((b) => `${b.label} ${formatCurrencyAmount(formatAmount(Number(b.balance)), 'USD')}`)
+      .map(
+        (b) =>
+          `${[Slack.tokenEmoji(b.label, emojiNames), b.label].filter(Boolean).join(' ')} ${formatCurrencyAmount(formatAmount(Number(b.balance)), 'USD')}`,
+      )
     const truncatedAddress = `${member.account_address.slice(0, 6)}…${member.account_address.slice(-4)}`
     const explorerUrl = Tempo.explorerLink(workspace.chain_id, member.account_address)
     if (lines.length === 0) {
@@ -2287,12 +2306,42 @@ const handlers = {
       return
     }
     if (plan.previewRequired) {
+      const formatPreviewAmount = await (async () => {
+        // The card skips withTokenIcons, so swap in the token's emoji here.
+        const chainId = workspace?.chain_id ?? Tempo.chainLookup.mainnet
+        const defaultTokenAddress =
+          workspace?.default_token_address ?? Tempo.getDefaultTokenAddress(chainId)
+        const previewTokenAddress = tokenAddress ?? defaultTokenAddress
+        const token = await Tapimo.getTokenMetadata(env, chainId, previewTokenAddress)
+        const installation = await getSlack().getInstallation(
+          ctx.channelProviderId ?? ctx.provider.id,
+        )
+        const emojiNames = installation
+          ? await getTokenEmojiNames(installation.botToken)
+          : new Set<string>()
+        return (amount: number) =>
+          Slack.withTokenEmoji(
+            Slack.formatTokenAmount(
+              {
+                amount: formatAmount(amount),
+                currency: token.currency,
+                isDefaultToken: Address.isEqual(
+                  Address.checksum(previewTokenAddress),
+                  Address.checksum(defaultTokenAddress),
+                ),
+                symbol: token.symbol,
+              },
+              emojiNames,
+            ),
+            emojiNames,
+          )
+      })()
       await postSlackTipPreview(event, {
         amount: parsed.amount,
         amountText: parsed.amount
-          ? formatCurrencyAmount(formatAmount(parsed.amount), 'USD')
+          ? formatPreviewAmount(parsed.amount)
           : workspace?.default_amount
-            ? formatCurrencyAmount(formatAmount(workspace.default_amount), 'USD')
+            ? formatPreviewAmount(workspace.default_amount)
             : 'the default amount',
         idempotencyKey: options.idempotencyKey,
         memo: parsed.memo,
@@ -2305,6 +2354,9 @@ const handlers = {
         skippedRecipients: plan.skippedRecipients,
         source: options.mention ? 'mention' : 'command',
         tokenAddress: tokenAddress ?? undefined,
+        totalAmountText: parsed.amount
+          ? formatPreviewAmount(parsed.amount * plan.recipients.length)
+          : undefined,
         usergroupId: plan.usergroupId,
         usergroupLabel: plan.usergroupLabel,
         workspaceProviderId: ctx.provider.id,
@@ -3960,7 +4012,11 @@ export async function updateTipAskMessage(providerId: string, options: { tipAskI
     .where('tip_ask_id', '=', tipAsk.id)
     .orderBy('position', 'asc')
     .execute()
-  const message = await tipAskMessage(db, { ...tipAsk, image_files: imageFiles })
+  const message = await tipAskMessage(
+    db,
+    { ...tipAsk, image_files: imageFiles },
+    await getTokenEmojiNames(installation.botToken),
+  )
   const body = new URLSearchParams()
   body.set('blocks', JSON.stringify(message.blocks))
   body.set('channel', tipAsk.provider_channel_id)
@@ -3998,7 +4054,11 @@ export async function updateTipRaffleMessage(providerId: string, options: { tipR
   const installation = await getSlack().getInstallation(providerId)
   if (!installation) return
 
-  const message = await tipRaffleMessage(db, tipRaffle)
+  const message = await tipRaffleMessage(
+    db,
+    tipRaffle,
+    await getTokenEmojiNames(installation.botToken),
+  )
   const body = new URLSearchParams()
   body.set('blocks', JSON.stringify(message.blocks))
   body.set('channel', tipRaffle.provider_channel_id)
@@ -4810,20 +4870,28 @@ async function selectTipRaffleMessageInput(db: DB.Type, tipRaffleId: string) {
     .executeTakeFirst()
 }
 
-async function tipRaffleMessage(db: DB.Type, tipRaffle: TipRaffleMessageInput) {
+async function tipRaffleMessage(
+  db: DB.Type,
+  tipRaffle: TipRaffleMessageInput,
+  emojiNames: ReadonlySet<string>,
+) {
   const token = await Tapimo.getTokenMetadata(env, tipRaffle.chain_id, tipRaffle.token_address)
-  const formatTipRaffleAmount = (amount: number) => {
-    const value = formatAmount(amount)
-    return Address.isEqual(
-      Address.checksum(tipRaffle.token_address),
-      Address.checksum(
-        tipRaffle.workspace_default_token_address ??
-          Tempo.getDefaultTokenAddress(tipRaffle.chain_id),
-      ),
+  const formatTipRaffleAmount = (amount: number) =>
+    Slack.formatTokenAmount(
+      {
+        amount: formatAmount(amount),
+        currency: token.currency,
+        isDefaultToken: Address.isEqual(
+          Address.checksum(tipRaffle.token_address),
+          Address.checksum(
+            tipRaffle.workspace_default_token_address ??
+              Tempo.getDefaultTokenAddress(tipRaffle.chain_id),
+          ),
+        ),
+        symbol: token.symbol,
+      },
+      emojiNames,
     )
-      ? formatCurrencyAmount(value, token.currency)
-      : formatTipAmount(value, token.currency, token.symbol)
-  }
   const rows = await db
     .selectFrom('tip_raffle_ticket')
     .innerJoin('member as buyer', 'buyer.id', 'tip_raffle_ticket.buyer_member_id')
@@ -4920,19 +4988,23 @@ async function tipRaffleMessage(db: DB.Type, tipRaffle: TipRaffleMessageInput) {
   }
 }
 
-async function tipAskMessage(db: DB.Type, tipAsk: TipAskMessageInput) {
+async function tipAskMessage(
+  db: DB.Type,
+  tipAsk: TipAskMessageInput,
+  emojiNames: ReadonlySet<string>,
+) {
   const token = await Tapimo.getTokenMetadata(env, tipAsk.chain_id, tipAsk.token_address)
-  const formatTipAskAmount = (amount: number) => {
-    const value = formatAmount(amount)
-    return Address.isEqual(
-      Address.checksum(tipAsk.token_address),
-      Address.checksum(
-        tipAsk.workspace_default_token_address ?? Tempo.getDefaultTokenAddress(tipAsk.chain_id),
-      ),
-    )
-      ? formatCurrencyAmount(value, token.currency)
-      : formatTipAmount(value, token.currency, token.symbol)
-  }
+  const isDefaultToken = Address.isEqual(
+    Address.checksum(tipAsk.token_address),
+    Address.checksum(
+      tipAsk.workspace_default_token_address ?? Tempo.getDefaultTokenAddress(tipAsk.chain_id),
+    ),
+  )
+  // Buttons are plain text, which cannot show the token's emoji, so they keep the bare amount.
+  const formatTipAskButtonAmount = (amount: number) =>
+    isDefaultToken
+      ? formatCurrencyAmount(formatAmount(amount), token.currency)
+      : formatTipAmount(formatAmount(amount), token.currency, token.symbol)
   const tipRows = (
     await db
       .selectFrom('tip')
@@ -4964,7 +5036,7 @@ async function tipAskMessage(db: DB.Type, tipAsk: TipAskMessageInput) {
   const tipCount = rows.length
   const total = rows.reduce((total, row) => total + row.amount, 0)
   const summary = tipCount
-    ? `${tipCount} ${tipCount === 1 ? 'tip' : 'tips'} · ${formatTipAskAmount(total)} total`
+    ? `${tipCount} ${tipCount === 1 ? 'tip' : 'tips'} · ${Slack.formatTokenAmount({ amount: formatAmount(total), currency: token.currency, isDefaultToken, symbol: token.symbol }, emojiNames)} total`
     : 'No tips yet'
   const status = tipAsk.closed_at ? 'Closed' : null
   const reactionLines = tipAskReactions
@@ -5009,7 +5081,7 @@ async function tipAskMessage(db: DB.Type, tipAsk: TipAskMessageInput) {
           tipAskReactions
             .map(
               (reaction) =>
-                `[${reaction.emoji} ${formatTipAskAmount(tipAskAmount(tipAsk, reaction.name))}]`,
+                `[${reaction.emoji} ${formatTipAskButtonAmount(tipAskAmount(tipAsk, reaction.name))}]`,
             )
             .join(' '),
         ]),
@@ -5037,7 +5109,7 @@ async function tipAskMessage(db: DB.Type, tipAsk: TipAskMessageInput) {
                 action_id: `tip_ask_option_${reaction.name}`,
                 text: {
                   emoji: true,
-                  text: `${reaction.emoji} ${formatTipAskAmount(tipAskAmount(tipAsk, reaction.name))}`,
+                  text: `${reaction.emoji} ${formatTipAskButtonAmount(tipAskAmount(tipAsk, reaction.name))}`,
                   type: 'plain_text',
                 },
                 type: 'button',
@@ -5076,6 +5148,7 @@ export async function updateReactionTipAggregate(
   if (!installation) return
   const text = await reactionTipAggregateText(db, {
     channelId: options.channelId,
+    emojiNames: await getTokenEmojiNames(installation.botToken),
     providerId,
     threadTs: options.threadTs,
     workspaceId: options.workspaceId,
@@ -5237,16 +5310,29 @@ export async function updateReceiptBoostAggregate(
   )
   if (groups.length === 0) return
 
+  const emojiNames = await getTokenEmojiNames(installation.botToken)
   const groupTexts = await Promise.all(
     groups.map(async (group) => {
       const token = await Tapimo.getTokenMetadata(env, group.chainId, group.tokenAddress)
       const amount = formatAmount(group.amount)
-      const displayAmount = Address.isEqual(
-        Address.checksum(group.tokenAddress),
-        Address.checksum(group.defaultTokenAddress ?? Tempo.getDefaultTokenAddress(group.chainId)),
+      // The boost summary is plain text, so it shows the token's emoji itself.
+      const displayAmount = Slack.withTokenEmoji(
+        Slack.formatTokenAmount(
+          {
+            amount,
+            currency: token.currency,
+            isDefaultToken: Address.isEqual(
+              Address.checksum(group.tokenAddress),
+              Address.checksum(
+                group.defaultTokenAddress ?? Tempo.getDefaultTokenAddress(group.chainId),
+              ),
+            ),
+            symbol: token.symbol,
+          },
+          emojiNames,
+        ),
+        emojiNames,
       )
-        ? formatCurrencyAmount(amount, token.currency)
-        : formatTipAmount(amount, token.currency, token.symbol)
       const recipients = await db
         .selectFrom('tip_receipt_message')
         .innerJoin('tip', 'tip.batch_id', 'tip_receipt_message.tip_batch_id')
@@ -5632,7 +5718,11 @@ async function updateAirdropMessage(
   const installation = await getSlack().getInstallation(providerId)
   if (!installation) throw new Error('Tipbot app not installed for this workspace.')
 
-  const message = await tipAirdropMessage(DB.create(env.DB), tipAirdropId)
+  const message = await tipAirdropMessage(
+    DB.create(env.DB),
+    tipAirdropId,
+    await getTokenEmojiNames(installation.botToken),
+  )
   const body = new URLSearchParams()
   body.set('blocks', JSON.stringify(message.blocks))
   body.set('channel', channelId)
@@ -5641,7 +5731,7 @@ async function updateAirdropMessage(
   body.set('unfurl_links', 'false')
   body.set('unfurl_media', 'false')
   const response = await getSlack().withBotToken(installation.botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.update`, {
+    fetchWithTokenIcons(`${env.SLACK_API_URL}/chat.update`, {
       body,
       headers: { authorization: `Bearer ${installation.botToken}` },
       method: 'POST',
@@ -5727,7 +5817,11 @@ export async function closeExpiredTipAirdrops() {
 
 const airdropClaimAmount = 10_000 // $0.01
 
-async function tipAirdropMessage(db: DB.Type, input: TipAirdropMessageInput | string) {
+async function tipAirdropMessage(
+  db: DB.Type,
+  input: TipAirdropMessageInput | string,
+  emojiNames: ReadonlySet<string>,
+) {
   const tipAirdrop =
     typeof input === 'string'
       ? await db
@@ -5761,12 +5855,18 @@ async function tipAirdropMessage(db: DB.Type, input: TipAirdropMessageInput | st
           .then((rows) => rows.map((row) => row.provider_user_id))
       : input.claimed_provider_user_ids
   return {
-    blocks: airdropBlocks({ ...tipAirdrop, claimed_provider_user_ids: claimedProviderUserIds }),
-    text: airdropText({ ...tipAirdrop, claimed_provider_user_ids: claimedProviderUserIds }),
+    blocks: airdropBlocks(
+      { ...tipAirdrop, claimed_provider_user_ids: claimedProviderUserIds },
+      emojiNames,
+    ),
+    text: airdropText(
+      { ...tipAirdrop, claimed_provider_user_ids: claimedProviderUserIds },
+      emojiNames,
+    ),
   }
 }
 
-function airdropBlocks(tipAirdrop: TipAirdropMessageInput) {
+function airdropBlocks(tipAirdrop: TipAirdropMessageInput, emojiNames: ReadonlySet<string>) {
   return [
     {
       text: {
@@ -5779,8 +5879,8 @@ function airdropBlocks(tipAirdrop: TipAirdropMessageInput) {
       text: {
         text:
           tipAirdrop.status === 'ended'
-            ? `Ended · Pot: ${airdropPotText(tipAirdrop)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}`
-            : `Pot: ${airdropPotText(tipAirdrop)}\nEnds: ${airdropCountdownText(tipAirdrop.ends_at)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}`,
+            ? `Ended · Pot: ${airdropPotText(tipAirdrop, emojiNames)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}`
+            : `Pot: ${airdropPotText(tipAirdrop, emojiNames)}\nEnds: ${airdropCountdownText(tipAirdrop.ends_at)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}`,
         type: 'mrkdwn',
       },
       type: 'section',
@@ -5808,12 +5908,26 @@ function airdropBlocks(tipAirdrop: TipAirdropMessageInput) {
   ]
 }
 
-function airdropPotText(tipAirdrop: TipAirdropMessageInput) {
+function airdropPotText(tipAirdrop: TipAirdropMessageInput, emojiNames: ReadonlySet<string>) {
   const remainingAmount = Math.max(0, tipAirdrop.total_amount - tipAirdrop.claimed_amount)
-  const token = Tempo.getTokenMetadataFallback(
-    Address.checksum(tipAirdrop.token_address ?? tipAirdrop.workspace_default_token_address),
-  )
-  return `${formatCurrencyAmount(formatAmount(remainingAmount), token.currency)} left of ${formatCurrencyAmount(formatAmount(tipAirdrop.total_amount), token.currency)}`
+  const defaultTokenAddress =
+    tipAirdrop.workspace_default_token_address ?? Tempo.getDefaultTokenAddress(tipAirdrop.chain_id)
+  const tokenAddress = tipAirdrop.token_address ?? defaultTokenAddress
+  const token = Tempo.getTokenMetadataFallback(Address.checksum(tokenAddress))
+  const formatPotAmount = (amount: number) =>
+    Slack.formatTokenAmount(
+      {
+        amount: formatAmount(amount),
+        currency: token.currency,
+        isDefaultToken: Address.isEqual(
+          Address.checksum(tokenAddress),
+          Address.checksum(defaultTokenAddress),
+        ),
+        symbol: token.symbol,
+      },
+      emojiNames,
+    )
+  return `${formatPotAmount(remainingAmount)} left of ${formatPotAmount(tipAirdrop.total_amount)}`
 }
 
 function airdropCountdownText(expiresAt: string) {
@@ -5831,10 +5945,10 @@ function airdropClaimedText(claimedProviderUserIds: string[]) {
     : 'Claimed: No one yet'
 }
 
-function airdropText(tipAirdrop: TipAirdropMessageInput) {
+function airdropText(tipAirdrop: TipAirdropMessageInput, emojiNames: ReadonlySet<string>) {
   return tipAirdrop.status === 'ended'
-    ? `🚨 ${escapeSlackMrkdwn(tipAirdrop.name)} airdrop time 🚨\nEnded · Pot: ${airdropPotText(tipAirdrop)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}`
-    : `🚨 ${escapeSlackMrkdwn(tipAirdrop.name)} airdrop time 🚨\nPot: ${airdropPotText(tipAirdrop)}\nEnds: ${airdropCountdownText(tipAirdrop.ends_at)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}\nClaim with Tipbot. Claim while supplies last!`
+    ? `🚨 ${escapeSlackMrkdwn(tipAirdrop.name)} airdrop time 🚨\nEnded · Pot: ${airdropPotText(tipAirdrop, emojiNames)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}`
+    : `🚨 ${escapeSlackMrkdwn(tipAirdrop.name)} airdrop time 🚨\nPot: ${airdropPotText(tipAirdrop, emojiNames)}\nEnds: ${airdropCountdownText(tipAirdrop.ends_at)}\n${airdropClaimedText(tipAirdrop.claimed_provider_user_ids)}\nClaim with Tipbot. Claim while supplies last!`
 }
 
 function escapeSlackMrkdwn(value: string) {
@@ -6097,7 +6211,7 @@ async function postPrivateReply(
 
 async function postSlackTipPreview(
   event: TipEvent,
-  pending: PendingSlackTip & { amountText: string },
+  pending: PendingSlackTip & { amountText: string; totalAmountText?: string },
 ) {
   const token = Nanoid.generate()
   await (async () => {
@@ -6123,9 +6237,6 @@ async function postSlackTipPreview(
         ),
       ]
     : []
-  const totalAmount = pending.amount
-    ? formatCurrencyAmount(formatAmount(pending.amount * pending.recipients.length), 'USD')
-    : undefined
   await postPrivateReply(event, event.user, {
     card: chat.Card({
       children: [
@@ -6135,7 +6246,7 @@ async function postSlackTipPreview(
               pending.recipients.map((recipient) => recipient.recipientProviderUserId),
               (providerUserId) => event.channel.mentionUser(providerUserId),
             )} ${pending.amountText} each${pending.memo ? ` for ${pending.memo}` : ''}.`,
-            ...(totalAmount ? [`Total: ${totalAmount}`] : []),
+            ...(pending.totalAmountText ? [`Total: ${pending.totalAmountText}`] : []),
             '',
             '*Recipients:*',
             ...pending.recipients.map(
@@ -6814,6 +6925,7 @@ async function updateSlackQueuedReactionTipMessage(
   const text = await reactionTipAggregateText(db, {
     channelId: options.channelId,
     connectContext: options.context,
+    emojiNames: await getTokenEmojiNames(botToken),
     providerId: pending.provider_id,
     threadTs: pending.provider_thread_id ?? messageTs,
     workspaceId: pending.workspace_id,
@@ -6919,6 +7031,7 @@ async function reactionTipAggregateText(
   options: {
     channelId: string
     connectContext?: string
+    emojiNames: ReadonlySet<string>
     providerId: string
     threadTs: string
     workspaceId: string
@@ -6997,12 +7110,23 @@ async function reactionTipAggregateText(
     sentRows.map(async (row) => {
       const token = await Tapimo.getTokenMetadata(env, row.chain_id, row.token_address)
       const amount = formatAmount(row.amount)
-      const displayAmount = Address.isEqual(
-        Address.checksum(row.token_address),
-        Address.checksum(row.default_token_address ?? Tempo.getDefaultTokenAddress(row.chain_id)),
+      const displayAmount = Slack.withTokenEmoji(
+        Slack.formatTokenAmount(
+          {
+            amount,
+            currency: token.currency,
+            isDefaultToken: Address.isEqual(
+              Address.checksum(row.token_address),
+              Address.checksum(
+                row.default_token_address ?? Tempo.getDefaultTokenAddress(row.chain_id),
+              ),
+            ),
+            symbol: token.symbol,
+          },
+          options.emojiNames,
+        ),
+        options.emojiNames,
       )
-        ? formatCurrencyAmount(amount, token.currency)
-        : formatTipAmount(amount, token.currency, token.symbol)
       return {
         createdAt: row.created_at,
         messageTs: row.message_ts,
@@ -7015,12 +7139,23 @@ async function reactionTipAggregateText(
     queuedRows.map(async (row) => {
       const token = await Tapimo.getTokenMetadata(env, row.chain_id, row.token_address)
       const amount = formatAmount(row.amount)
-      const displayAmount = Address.isEqual(
-        Address.checksum(row.token_address),
-        Address.checksum(row.default_token_address ?? Tempo.getDefaultTokenAddress(row.chain_id)),
+      const displayAmount = Slack.withTokenEmoji(
+        Slack.formatTokenAmount(
+          {
+            amount,
+            currency: token.currency,
+            isDefaultToken: Address.isEqual(
+              Address.checksum(row.token_address),
+              Address.checksum(
+                row.default_token_address ?? Tempo.getDefaultTokenAddress(row.chain_id),
+              ),
+            ),
+            symbol: token.symbol,
+          },
+          options.emojiNames,
+        ),
+        options.emojiNames,
       )
-        ? formatCurrencyAmount(amount, token.currency)
-        : formatTipAmount(amount, token.currency, token.symbol)
       const reactionTip = (() => {
         const parts = row.idempotency_key
           .replace(reactionTipIdempotencyPrefix, '')
@@ -7040,12 +7175,23 @@ async function reactionTipAggregateText(
     sentPendingRows.map(async (row) => {
       const token = await Tapimo.getTokenMetadata(env, row.chain_id, row.token_address)
       const amount = formatAmount(row.amount)
-      const displayAmount = Address.isEqual(
-        Address.checksum(row.token_address),
-        Address.checksum(row.default_token_address ?? Tempo.getDefaultTokenAddress(row.chain_id)),
+      const displayAmount = Slack.withTokenEmoji(
+        Slack.formatTokenAmount(
+          {
+            amount,
+            currency: token.currency,
+            isDefaultToken: Address.isEqual(
+              Address.checksum(row.token_address),
+              Address.checksum(
+                row.default_token_address ?? Tempo.getDefaultTokenAddress(row.chain_id),
+              ),
+            ),
+            symbol: token.symbol,
+          },
+          options.emojiNames,
+        ),
+        options.emojiNames,
       )
-        ? formatCurrencyAmount(amount, token.currency)
-        : formatTipAmount(amount, token.currency, token.symbol)
       const reactionTip = (() => {
         const parts = row.idempotency_key
           .replace(reactionTipIdempotencyPrefix, '')

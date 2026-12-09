@@ -843,6 +843,7 @@ export const api = new Hono<AppEnv>()
           Slack.publishHome({
             env: c.env,
             getInstallation: (teamId) => Chat.getSlack().getInstallation(teamId),
+            getTokenEmojiNames: Chat.getTokenEmojiNames,
             initializeChat: () => Chat.getChat().initialize(),
             publishHomeView: (slackUserId, view) =>
               Chat.getSlack().publishHomeView(slackUserId, view),
