@@ -7,7 +7,7 @@ name: Pull Request Closed
 # `pull_request` run for a pull request with merge conflicts, so the daily
 # sweep deletes those previews instead.
 # preview_destroy.yml reads the pull request number from the run's title.
-run-name: Pull Request Closed #${{ github.event.pull_request.number }}
+run-name: 'Pull Request Closed #${{ github.event.pull_request.number }}'
 
 on:
   pull_request:
