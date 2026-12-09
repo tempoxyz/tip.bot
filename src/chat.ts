@@ -2748,12 +2748,15 @@ async function resolveSlackTipPlan(
       skippedRecipients: [],
     }
 
-  const conversation = await Slack.getConversationInfo({
-    apiUrl: env.SLACK_API_URL,
-    botToken: installation.botToken,
-    channelId: event.channel.id,
-    withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
-  })
+  // The slash-command and mention handlers already looked up this channel.
+  const conversation =
+    ctx.conversation ??
+    (await Slack.getConversationInfo({
+      apiUrl: env.SLACK_API_URL,
+      botToken: installation.botToken,
+      channelId: event.channel.id,
+      withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
+    }))
   if (
     parsed.usergroups?.some((usergroup) => {
       // Slack special mentions resolve from channel state, so they can work in Slack Connect;
@@ -2993,24 +2996,33 @@ async function resolveSlackConnectRecipient(
   recipient: Tip.TipRecipientInput,
   options: { allowUnconnected?: boolean } = {},
 ) {
+  // Each Slack call and D1 query is a network round trip, so this asks every workspace about the
+  // recipient at once and resolves all candidates in one query.
+  const teamIdsToAsk = [
+    ...new Set(
+      [...teamIds, ctx.channelProviderId, ctx.provider.id].filter(
+        (providerWorkspaceId) => providerWorkspaceId !== undefined,
+      ),
+    ),
+  ]
+  const infos = await Promise.all(
+    teamIdsToAsk.map(async (tokenTeamId) => {
+      const tokenInstallation = await getSlack().getInstallation(tokenTeamId)
+      if (!tokenInstallation) return null
+      return await Slack.getUserInfo({
+        apiUrl: env.SLACK_API_URL,
+        botToken: tokenInstallation.botToken,
+        providerUserId: recipient.recipientProviderUserId,
+        withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
+      })
+    }),
+  )
   let resolvedUnconnectedRecipient: Tip.TipRecipientInput | null = null
-  const candidates = [...teamIds, ctx.channelProviderId, ctx.provider.id]
-    .filter((providerWorkspaceId) => providerWorkspaceId !== undefined)
-    .map((providerWorkspaceId) => ({
-      providerUserId: recipient.recipientProviderUserId,
-      providerWorkspaceId,
-    }))
-  for (const tokenTeamId of [...teamIds, ctx.channelProviderId, ctx.provider.id].filter(
-    (providerWorkspaceId) => providerWorkspaceId !== undefined,
-  )) {
-    const tokenInstallation = await getSlack().getInstallation(tokenTeamId)
-    if (!tokenInstallation) continue
-    const info = await Slack.getUserInfo({
-      apiUrl: env.SLACK_API_URL,
-      botToken: tokenInstallation.botToken,
-      providerUserId: recipient.recipientProviderUserId,
-      withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
-    })
+  const candidates = teamIdsToAsk.map((providerWorkspaceId) => ({
+    providerUserId: recipient.recipientProviderUserId,
+    providerWorkspaceId,
+  }))
+  for (const info of infos) {
     if (!info?.id || !info.team_id) continue
     if (options.allowUnconnected)
       resolvedUnconnectedRecipient = {
@@ -3021,33 +3033,30 @@ async function resolveSlackConnectRecipient(
     candidates.push({ providerUserId: info.id, providerWorkspaceId: info.team_id })
   }
 
-  const seen = new Set<string>()
-  const matches = [] as Array<{
-    accountId: string | null
-    providerUserId: string
-    providerWorkspaceId: string
-  }>
-  for (const candidate of candidates) {
-    const key = `${candidate.providerWorkspaceId}:${candidate.providerUserId}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const candidateWorkspace = await ctx.db
-      .selectFrom('workspace')
-      .select('id')
-      .where('provider', '=', 'slack')
-      .where('provider_id', '=', candidate.providerWorkspaceId)
-      .executeTakeFirst()
-    if (!candidateWorkspace) continue
-    const candidateMember = await ctx.db
+  const matches = (
+    await ctx.db
       .selectFrom('member')
+      .innerJoin('workspace', 'workspace.id', 'member.workspace_id')
       .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
       .innerJoin('account', 'account.id', 'provider_identity.account_id')
-      .select(['member.id', 'provider_identity.account_id'])
-      .where('member.provider_user_id', '=', candidate.providerUserId)
-      .where('member.workspace_id', '=', candidateWorkspace.id)
-      .executeTakeFirst()
-    if (candidateMember) matches.push({ ...candidate, accountId: candidateMember.account_id })
-  }
+      .select(['member.provider_user_id', 'provider_identity.account_id', 'workspace.provider_id'])
+      .where('workspace.provider', '=', 'slack')
+      .where((eb) =>
+        eb.or(
+          candidates.map((candidate) =>
+            eb.and([
+              eb('workspace.provider_id', '=', candidate.providerWorkspaceId),
+              eb('member.provider_user_id', '=', candidate.providerUserId),
+            ]),
+          ),
+        ),
+      )
+      .execute()
+  ).map((row) => ({
+    accountId: row.account_id,
+    providerUserId: row.provider_user_id,
+    providerWorkspaceId: row.provider_id,
+  }))
   if (matches.length > 1)
     return {
       message: `Payment not sent. <@${recipient.recipientProviderUserId}> could not be resolved safely across Slack workspaces.`,
