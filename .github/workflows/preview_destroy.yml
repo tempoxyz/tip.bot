@@ -55,13 +55,14 @@ jobs:
 
       # The run's title names the pull request (pull_request_closed.yml's
       # `run-name`). It is only a hint: the pull request must be of this
-      # repository, have the run's commit as its head, and still be closed or a
-      # draft. One reopened or marked ready since keeps its preview.
+      # repository, have the run's branch as its head, and still be closed or a
+      # draft. The branch, unlike the head commit, survives pushes to a draft.
+      # One reopened or marked ready since keeps its preview.
       - name: Resolve pull request
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_TITLE: ${{ github.event.workflow_run.display_title }}
         run: |
           NUMBER=$(echo "$RUN_TITLE" | sed -n 's/^Pull Request Closed #\([0-9][0-9]*\)$/\1/p')
@@ -70,9 +71,9 @@ jobs:
             exit 0
           fi
           PR=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}" \
-            --jq "select(.head.sha == \"${HEAD_SHA}\" and .head.repo.full_name == \"${GITHUB_REPOSITORY}\" and (.state == \"closed\" or .draft == true)) | {number, merged}")
+            --jq 'select(.head.ref == env.HEAD_BRANCH and .head.repo.full_name == env.GITHUB_REPOSITORY and (.state == "closed" or .draft == true)) | {number, merged}')
           if [ -z "$PR" ]; then
-            echo "::notice::Pull request ${NUMBER} is open or has moved past ${HEAD_SHA}; nothing to delete."
+            echo "::notice::Pull request ${NUMBER} is open or not from ${HEAD_BRANCH}; nothing to delete."
             exit 0
           fi
           echo "number=$(echo "$PR" | jq -r .number)" >> "$GITHUB_OUTPUT"
