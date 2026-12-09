@@ -1,4 +1,5 @@
 import * as DB from '#db/client.ts'
+import * as Schema from '#db/schemas.gen.ts'
 import type { DB as DB_gen } from '#db/types.gen.ts'
 import * as AccountLink from '#/lib/accountLink.ts'
 import * as AccessKey from '#/lib/accessKey.ts'
@@ -2381,7 +2382,10 @@ const handlers = {
             ok: false,
           }) satisfies Tip.TipResult,
       )
-      await tokenEmojiNames
+      // Only receipts use token emoji; the connect prompt and other replies must not wait on
+      // emoji.list, which is slow in workspaces with many custom emoji.
+      if (result.ok || ('transactionHash' in result && result.transactionHash))
+        await tokenEmojiNames
 
       if (result.ok && 'recipients' in result) {
         await postTipResult(event, ctx, result, {
@@ -5995,73 +5999,77 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
     }
   }
 
-  let member = await ctx.db
-    .selectFrom('member')
-    .selectAll()
-    .where('workspace_id', '=', workspace.id)
-    .where('provider_user_id', '=', event.user.userId)
-    .executeTakeFirst()
-  if (!member) {
-    const id = Nanoid.generate()
-    const createdAt = new Date().toISOString()
-    const providerIdentityId = Nanoid.generate()
-    await ctx.db
-      .insertInto('provider_identity')
-      .values({
-        account_id: null,
-        created_at: createdAt,
-        display_name: null,
-        id: providerIdentityId,
-        metadata: null,
-        provider: workspace.provider,
-        provider_global_user_id: null,
-        provider_user_id: event.user.userId,
-        provider_workspace_id: workspace.provider_id,
-        real_name: null,
-        updated_at: createdAt,
-      })
-      .execute()
-      .catch((error) => {
-        if (!isUniqueConstraintError(error)) throw error
-      })
-    const identity = await ctx.db
-      .selectFrom('provider_identity')
-      .select('id')
-      .where('provider', '=', workspace.provider)
-      .where('provider_workspace_id', '=', workspace.provider_id)
-      .where('provider_user_id', '=', event.user.userId)
-      .executeTakeFirstOrThrow()
-    await ctx.db
-      .insertInto('member')
-      .values({
-        created_at: createdAt,
-        id,
-        login: null,
-        name: null,
-        provider_identity_id: identity.id,
-        provider_user_id: event.user.userId,
-        updated_at: createdAt,
-        workspace_id: workspace.id,
-      })
-      .onConflict((oc) => oc.columns(['workspace_id', 'provider_user_id']).doNothing())
-      .execute()
-    member = await ctx.db
-      .selectFrom('member')
-      .selectAll()
-      .where('workspace_id', '=', workspace.id)
-      .where('provider_user_id', '=', event.user.userId)
-      .executeTakeFirstOrThrow()
-  }
-
-  const accountId = member.provider_identity_id
-    ? (
-        await ctx.db
-          .selectFrom('provider_identity')
-          .select('account_id')
-          .where('id', '=', member.provider_identity_id)
-          .executeTakeFirstOrThrow()
-      ).account_id
-    : null
+  // Each D1 query is a network round trip, and the member waits for the connect button, so this
+  // reads the member with its account in one query, creates a missing member in one batch, and
+  // prepares the link's secrets meanwhile.
+  const now = new Date()
+  const token = Nanoid.generate()
+  const accessKey = AccessKey.generate()
+  const [member, accessKeyCiphertext, tokenHash] = await Promise.all([
+    (async () => {
+      const selectMember = ctx.db
+        .selectFrom('member')
+        .leftJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
+        .select(['member.id', 'provider_identity.account_id'])
+        .where('member.workspace_id', '=', workspace.id)
+        .where('member.provider_user_id', '=', event.user.userId)
+      const existing = await selectMember.executeTakeFirst()
+      if (existing) return existing
+      const createdAt = now.toISOString()
+      const results = await env.DB.batch(
+        [
+          ctx.db
+            .insertInto('provider_identity')
+            .values({
+              account_id: null,
+              created_at: createdAt,
+              display_name: null,
+              id: Nanoid.generate(),
+              metadata: null,
+              provider: workspace.provider,
+              provider_global_user_id: null,
+              provider_user_id: event.user.userId,
+              provider_workspace_id: workspace.provider_id,
+              real_name: null,
+              updated_at: createdAt,
+            })
+            .onConflict((oc) => oc.doNothing()),
+          ctx.db
+            .insertInto('member')
+            .values({
+              created_at: createdAt,
+              id: Nanoid.generate(),
+              login: null,
+              name: null,
+              provider_identity_id: ctx.db
+                .selectFrom('provider_identity')
+                .select('id')
+                .where('provider', '=', workspace.provider)
+                .where('provider_workspace_id', '=', workspace.provider_id)
+                .where('provider_user_id', '=', event.user.userId),
+              provider_user_id: event.user.userId,
+              updated_at: createdAt,
+              workspace_id: workspace.id,
+            })
+            .onConflict((oc) => oc.columns(['workspace_id', 'provider_user_id']).doNothing()),
+          selectMember,
+        ].map((statement) => {
+          const query = statement.compile()
+          return env.DB.prepare(query.sql).bind(...query.parameters)
+        }),
+      )
+      return z.parse(
+        z.object({
+          account_id: Schema.provider_identity.shape.account_id,
+          id: Schema.member.shape.id,
+        }),
+        results[2]?.results[0],
+      )
+    })(),
+    AccessKey.encrypt(env, accessKey.privateKey),
+    AccountLink.hashToken(env, token),
+  ])
+  const accountId = member.account_id
 
   if (accountId) {
     const accessKeys = await ctx.db
@@ -6086,9 +6094,6 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
     }
   }
 
-  const now = new Date()
-  const token = Nanoid.generate()
-  const accessKey = AccessKey.generate()
   const linkButtonLabel = accountId ? 'Refresh connection' : 'Connect to Tipbot'
   const linkDescription = 'Link expires in 10 minutes.'
   // The link starts the Tempo ID sign-in, whose approval page names the access key's limits.
@@ -6098,30 +6103,34 @@ async function postConnectLink(event: TipEvent, ctx: HandlerContext) {
   const accessKeyExpiresAt = new Date(
     now.getTime() + AccountLink.reusableAccessKeyTtlMs,
   ).toISOString()
-  await ctx.db
-    .deleteFrom('account_link_token')
-    .where('member_id', '=', member.id)
-    .where('used_at', 'is', null)
-    .execute()
-  await ctx.db
-    .insertInto('account_link_token')
-    .values({
-      access_key_address: accessKey.address,
-      access_key_authorization: null,
-      access_key_ciphertext: await AccessKey.encrypt(env, accessKey.privateKey),
-      access_key_expires_at: accessKeyExpiresAt,
-      access_key_public_key: accessKey.publicKey,
-      account_id: null,
-      created_at: now.toISOString(),
-      expires_at: linkExpiresAt,
-      id: Nanoid.generate(),
-      member_id: member.id,
-      provider_channel_id: event.channel.id,
-      channel_provider_id: ctx.channelProviderId ?? ctx.provider.id,
-      token_hash: await AccountLink.hashToken(env, token),
-      used_at: null,
-    })
-    .execute()
+  // Replaces the member's unused links in one round trip.
+  await env.DB.batch(
+    [
+      ctx.db
+        .deleteFrom('account_link_token')
+        .where('member_id', '=', member.id)
+        .where('used_at', 'is', null),
+      ctx.db.insertInto('account_link_token').values({
+        access_key_address: accessKey.address,
+        access_key_authorization: null,
+        access_key_ciphertext: accessKeyCiphertext,
+        access_key_expires_at: accessKeyExpiresAt,
+        access_key_public_key: accessKey.publicKey,
+        account_id: null,
+        created_at: now.toISOString(),
+        expires_at: linkExpiresAt,
+        id: Nanoid.generate(),
+        member_id: member.id,
+        provider_channel_id: event.channel.id,
+        channel_provider_id: ctx.channelProviderId ?? ctx.provider.id,
+        token_hash: tokenHash,
+        used_at: null,
+      }),
+    ].map((statement) => {
+      const query = statement.compile()
+      return env.DB.prepare(query.sql).bind(...query.parameters)
+    }),
+  )
 
   await postPrivateReply(
     event,
