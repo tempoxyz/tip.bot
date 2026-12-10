@@ -80,6 +80,7 @@ type account_link_token = {
 type claimable_account = {
   account_id: string
   chain_id: number
+  claim_started_at: string | null
   claimed_at: string | null
   config: string
   created_at: k.Generated<string>

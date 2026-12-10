@@ -323,6 +323,8 @@ export const api = new Hono<AppEnv>()
         token: c.req.param('token'),
       })
     }
+    // When this request reserved the account for its claim.
+    let reservedAt: string | undefined
     const failed = async (message: string) => {
       const recovered = await recover().catch((error) => {
         console.error('Claim check failed:', error)
@@ -332,6 +334,14 @@ export const api = new Hono<AppEnv>()
       // keeps polling until the check answers.
       if (recovered === null) return pending(interval)
       if (recovered) return recovered
+      // The claim didn't land, so its reservation no longer holds the account from a sweep.
+      if (reservedAt)
+        await c.var.db
+          .updateTable('claimable_account')
+          .set({ claim_started_at: null, updated_at: new Date().toISOString() })
+          .where('id', '=', claimable.id)
+          .where('claim_started_at', '=', reservedAt)
+          .execute()
       // A new claim starts from a new device code.
       await c.var.db
         .updateTable('account_link_token')
@@ -387,9 +397,20 @@ export const api = new Hono<AppEnv>()
       if (poll.status === 'failed') return await failed(poll.message)
       if (poll.status === 'claim') {
         // A sweep that started may still send the account's balance away, so the account is no
-        // longer the member's to claim.
-        if (claimable.sweep_started_at)
+        // longer the member's to claim. The claim reserves the account before Tipbot's key signs it
+        // over, in one update, so no sweep leases it in between.
+        const at = new Date().toISOString()
+        const reserved = await c.var.db
+          .updateTable('claimable_account')
+          .set({ claim_started_at: at, updated_at: at })
+          .where('id', '=', claimable.id)
+          .where('claimed_at', 'is', null)
+          .where('sweep_started_at', 'is', null)
+          .where('swept_at', 'is', null)
+          .executeTakeFirst()
+        if (!reserved.numUpdatedRows)
           return await failed('This account is closing, so it can no longer be claimed.')
+        reservedAt = at
         const verified = Claim.verify({
           config,
           keyAddress: claimable.key_address,
