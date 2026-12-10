@@ -66,15 +66,10 @@ export function explorerLink(chainId: number, address: string) {
   return `${chain.blockExplorers?.default.url ?? chain.rpcUrls.default.http[0]}/address/${address}`
 }
 
-export function isAllowedToken(chainId: number, tokenAddress: string) {
-  const token = Address.checksum(tokenAddress)
+/** Returns the tokens that Tipbot tips in on a chain, its default token among them. */
+export function getAllowedTokenAddresses(chainId: number): readonly Address.Address[] {
   if (chainId === chainLookup.mainnet)
-    return [
-      addressLookup.ousd,
-      addressLookup.pathUsd,
-      addressLookup.usdcE,
-      addressLookup.usdt0,
-    ].some((allowed) => Address.isEqual(token, allowed))
+    return [addressLookup.ousd, addressLookup.pathUsd, addressLookup.usdcE, addressLookup.usdt0]
   if (chainId === chainLookup.testnet)
     return [
       addressLookup.ousd,
@@ -82,15 +77,20 @@ export function isAllowedToken(chainId: number, tokenAddress: string) {
       addressLookup.alphaUsd,
       addressLookup.betaUsd,
       addressLookup.thetaUsd,
-    ].some((allowed) => Address.isEqual(token, allowed))
+    ]
   if (chainId === chainLookup.localnet)
     return [
       addressLookup.pathUsd,
       addressLookup.alphaUsd,
       addressLookup.betaUsd,
       addressLookup.thetaUsd,
-    ].some((allowed) => Address.isEqual(token, allowed))
-  return false
+    ]
+  return []
+}
+
+export function isAllowedToken(chainId: number, tokenAddress: string) {
+  const token = Address.checksum(tokenAddress)
+  return getAllowedTokenAddresses(chainId).some((allowed) => Address.isEqual(token, allowed))
 }
 
 export function getTokenAddress(

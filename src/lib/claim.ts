@@ -590,8 +590,17 @@ export async function sweep(
       .where('tip.chain_id', '=', row.chain_id)
       .orderBy('tip.created_at', 'asc')
       .execute()
-    // Every token a tip tried, since a tip that looked failed may have landed.
-    const tokens = [...new Set(tips.map((tip) => Address.checksum(tip.token_address)))]
+    // Every token a tip tried, since a tip that looked failed may have landed, and every token
+    // Tipbot tips in and the chain's fee token, which someone may have sent the account directly.
+    const tokens = [
+      ...new Set(
+        [
+          ...tips.map((tip) => tip.token_address),
+          ...Tempo.getAllowedTokenAddresses(row.chain_id),
+          Tempo.getDefaultTokenAddress(row.chain_id),
+        ].map((token) => Address.checksum(token)),
+      ),
+    ]
     const balances = new Map(
       await Promise.all(
         tokens.map(
@@ -724,8 +733,8 @@ export async function sweep(
     await reopen()
     return undefined
   }
-  // More is a payment from no tip Tipbot knows of, such as a tip that looked failed but landed,
-  // which stays in the account rather than going to someone who may not have sent it.
+  // More is a payment from no tip Tipbot knows of, such as a tip that looked failed but landed or
+  // a token sent to the account directly, which stays in the account rather than going to someone who may not have sent it.
   const left = tokens.some((token) => balances.get(token)! > owed(token))
   const transfers = (
     input.kind === 'forward'
