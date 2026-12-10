@@ -61,7 +61,10 @@ type account_link_token = {
   channel_provider_id: string | null
   claim_device_code_ciphertext: string | null
   claim_expires_at: string | null
+  claim_interval: number | null
+  claim_polled_at: string | null
   claim_verification_uri: string | null
+  claimable_account_id: string | null
   created_at: k.Generated<string>
   expires_at: string
   id: string
@@ -80,10 +83,14 @@ type claimable_account = {
   claimed_at: string | null
   config: string
   created_at: k.Generated<string>
+  expires_at: string
   id: string
   key_address: string
   key_ciphertext: string
   provider_identity_id: string
+  sweep_kind: 'forward' | 'refund' | null
+  sweep_transaction_hash: string | null
+  swept_at: string | null
   updated_at: k.Generated<string>
 }
 
