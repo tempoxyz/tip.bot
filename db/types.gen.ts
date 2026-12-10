@@ -296,6 +296,7 @@ type tip_batch = {
   failure_reason: string | null
   id: string
   idempotency_key: string
+  included_at: string | null
   memo: string | null
   provider: k.Generated<'slack'>
   provider_channel_id: string

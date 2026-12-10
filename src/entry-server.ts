@@ -3,6 +3,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { api } from '#/api.ts'
 import * as Chat from '#/chat.ts'
 import { closeExpired } from '#/crons/close.ts'
+import { checkTipBatches } from '#/crons/tips.ts'
 import { rpc } from '#/lib/rpc.ts'
 import * as TempoId from '#/lib/tempoId.ts'
 import { processPendingTipMessage } from '#/queues/pendingTip.ts'
@@ -52,7 +53,8 @@ export default {
     // TODO: cron union type gen
     // https://github.com/cloudflare/workers-sdk/pull/12740
     const crons = {
-      '* * * * *': closeExpired,
+      '* * * * *': (env: Env, ctx: ExecutionContext) =>
+        Promise.all([checkTipBatches(env, ctx), closeExpired(env, ctx)]),
     } as const
     const task = crons[controller.cron as keyof typeof crons]
     if (task) ctx.waitUntil(task(env, ctx))

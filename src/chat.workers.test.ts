@@ -7232,6 +7232,56 @@ test('receipt boost lists threaded receipt boosts on the receipt', async () => {
   expect(boostThread).toBeUndefined()
 }, 20_000) // 20 seconds
 
+test('/tip receipt turns into a failure notice when its transaction never lands', async () => {
+  const connected = await connectTipAccounts()
+
+  const response = await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const receiptTs = await findSlackMessageTs(
+    `<@${Constants.slack.adminUserId}> tipped <@${Constants.slack.memberUserId}> $0.001 · Receipt`,
+  )
+  const batchQuery = db
+    .selectFrom('tip_batch')
+    .select(['id', 'included_at', 'status', 'transaction_hash'])
+    .where('workspace_id', '=', connected.workspace.id)
+  // The background check records when the accepted transaction lands.
+  await expect
+    .poll(async () => (await batchQuery.executeTakeFirstOrThrow()).included_at, {
+      timeout: 10_000, // 10 seconds
+    })
+    .not.toBeNull()
+  const batch = await batchQuery.executeTakeFirstOrThrow()
+  // Stands in for a transaction the network accepted six minutes ago that never landed.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      transaction_hash: `0x${'ab'.repeat(32)}`,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', batch.id)
+    .execute()
+
+  await Chat.checkTipBatches()
+
+  const history = await slack.conversations.history({ channel: Constants.slack.channelId })
+  expect(response.status).toBe(200)
+  expect(await batchQuery.executeTakeFirstOrThrow()).toMatchObject({
+    included_at: null,
+    status: 'failed',
+    transaction_hash: null,
+  })
+  expect(
+    await db
+      .selectFrom('tip')
+      .select(['confirmed_at', 'failure_reason'])
+      .where('batch_id', '=', batch.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ confirmed_at: null, failure_reason: 'Tempo transaction expired before it landed.' })
+  expect(history.messages?.find((message) => message.ts === receiptTs)?.text).toBe(
+    `<@${Constants.slack.adminUserId}>'s tip to <@${Constants.slack.memberUserId}> didn't go through. Nothing was sent.`,
+  )
+}, 20_000) // 20 seconds
+
 test('receipt boost uses backfilled missing receipt row', async () => {
   const originalFetch = globalThis.fetch
   const fetchSpy = vi.spyOn(globalThis, 'fetch')

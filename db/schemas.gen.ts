@@ -270,6 +270,7 @@ export const tip_batch = z.object({
   failure_reason: z.string().nullable(),
   id: z.string(),
   idempotency_key: z.string(),
+  included_at: z.string().nullable(),
   memo: z.string().nullable(),
   provider: z.literal('slack'),
   provider_channel_id: z.string(),
