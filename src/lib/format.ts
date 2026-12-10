@@ -10,7 +10,8 @@ export function formatCurrencyAmount(value: string, currency: string) {
   try {
     return new Intl.NumberFormat('en', {
       currency,
-      currencyDisplay: 'narrowSymbol',
+      // `symbol` keeps other dollars apart from US dollars: CA$1, MX$1.
+      currencyDisplay: 'symbol',
       maximumFractionDigits: 6,
       style: 'currency',
     }).format(Number(value))

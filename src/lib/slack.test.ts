@@ -160,5 +160,7 @@ test('formats reaction tip amounts in their currency emoji currency', () => {
   const workspace = { chain_id: Tempo.chainLookup.mainnet, default_token_address: null }
   expect(Slack.formatReactionTipAmount(workspace, { amount: 10_000, emoji: 'euro' })).toBe('€0.01')
   expect(Slack.formatReactionTipAmount(workspace, { amount: 10_000, emoji: 'pound' })).toBe('£0.01')
+  expect(Slack.formatReactionTipAmount(workspace, { amount: 10_000, emoji: 'cad' })).toBe('CA$0.01')
+  expect(Slack.formatReactionTipAmount(workspace, { amount: 10_000, emoji: 'brl' })).toBe('R$0.01')
   expect(Slack.formatReactionTipAmount(workspace, { amount: 1_000, emoji: 'pizza' })).toBe('$0.001')
 })

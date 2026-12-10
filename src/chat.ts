@@ -1890,7 +1890,7 @@ const handlers = {
       ],
       [
         `${getSlackCommand(env.HOST)} @account 0.005 :euro:`,
-        'Send in euros; :dollar: sends dollars and :pound: pounds',
+        'Send in euros; :dollar:, :pound:, :cad:, :chf:, :sek:, :brl: and :mxn: pick theirs',
       ],
     ]
     const reactionTipConfigs = await getReactionTipConfigs(ctx.db, workspace?.id)
@@ -3147,10 +3147,10 @@ export async function processSlackReaction(
     const configs = reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
     const config = configs.find((config) => config.emoji === reaction.reaction)
     if (config) return config
-    // The euro and pound banknotes tip the :dollar: amount in their currency until the workspace
+    // The other currency banknotes tip the :dollar: amount in their currency until the workspace
     // sets their own amount.
     if (
-      !['euro', 'pound'].includes(reaction.reaction) ||
+      !['brl', 'cad', 'chf', 'euro', 'mxn', 'pound', 'sek'].includes(reaction.reaction) ||
       !Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, reaction.reaction)
     )
       return undefined
