@@ -237,7 +237,11 @@ export function formatReactionTipAmount(
   config: { amount: number; emoji: string },
 ) {
   const tokenAddress =
-    Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, config.emoji) ??
+    Tempo.getCurrencyEmojiTokenAddress(
+      workspace.chain_id,
+      config.emoji,
+      workspace.default_token_address,
+    ) ??
     workspace.default_token_address ??
     Tempo.getDefaultTokenAddress(workspace.chain_id)
   return formatCurrencyAmount(
@@ -1123,7 +1127,7 @@ function tokenIconElements(text: string, host: string) {
 }
 
 /** Formats tip totals per currency, dollars first, such as `$4.2 · €1.5`. */
-function formatCurrencyTotals(rows: readonly { amount: number; token_address: string }[]) {
+export function formatCurrencyTotals(rows: readonly { amount: number; token_address: string }[]) {
   const totals = new Map<string, number>()
   for (const row of rows) {
     const currency = Tempo.getTokenMetadataFallback(row.token_address).currency
@@ -1136,7 +1140,7 @@ function formatCurrencyTotals(rows: readonly { amount: number; token_address: st
     .join(' · ')
 }
 
-function tipCount(rows: readonly { tip_count: number }[]) {
+export function tipCount(rows: readonly { tip_count: number }[]) {
   return rows.reduce((count, row) => count + Number(row.tip_count), 0)
 }
 
@@ -1144,7 +1148,7 @@ function tipCount(rows: readonly { tip_count: number }[]) {
  * Picks the member with the largest tip total from per-token rows, with that member's rows. The
  * ranking adds amounts across currencies, which stablecoins keep close enough for a Home tab.
  */
-function topCounterparty(
+export function topCounterparty(
   rows: { amount: number; provider_user_id: string; tip_count: number; token_address: string }[],
 ) {
   const totals = new Map<string, { amount: number; tipCount: number }>()

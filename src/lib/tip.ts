@@ -759,10 +759,13 @@ export function parseTipText(value: string, options: { chainId?: number } = {}) 
     const afterToken = tokenRest.join(' ').trim()
     const memo = afterToken.match(/^for\s+([\s\S]+)$/i)
     if (Tempo.getTokenAddress(chainId, token) || isKnownToken) {
-      if (afterToken && !memo) return null
+      // A currency emoji reads as part of the sentence, so any text after it is the memo, as in
+      // `5 :dollar: thanks`. Token words still need `for`.
+      const isEmoji = token.startsWith(':')
+      if (afterToken && !memo && !isEmoji) return null
       return {
         amount,
-        memo: memo?.[1]?.trim() || null,
+        memo: memo?.[1]?.trim() || (isEmoji && afterToken) || null,
         ...(mention[2]?.trim() ? { recipientProviderLabel: mention[2].trim() } : {}),
         recipientProviderUserId: mention[1]!,
         token,

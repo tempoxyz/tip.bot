@@ -84,9 +84,12 @@ test('resolves currency emoji to their currency tokens', () => {
     Tempo.addressLookup.gbpa,
   )
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':pound:')).toBe(Tempo.addressLookup.gbpa)
-  // The dollar banknote tips OUSD even when the workspace's default token is another dollar token.
+  // The dollar banknote tips the workspace's dollar token, and OUSD when the default is not one.
   expect(
     Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:', Tempo.addressLookup.usdcE),
+  ).toBe(Tempo.addressLookup.usdcE)
+  expect(
+    Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:', Tempo.addressLookup.eurcE),
   ).toBe(Tempo.addressLookup.ousd)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_usd:')).toBe(
     Tempo.addressLookup.ousd,

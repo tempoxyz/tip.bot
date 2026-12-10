@@ -2182,67 +2182,69 @@ const handlers = {
     const received = await ctx.db
       .selectFrom('tip')
       .select([
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.recipient_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .executeTakeFirstOrThrow()
+      .groupBy('tip.token_address')
+      .execute()
     const sent = await ctx.db
       .selectFrom('tip')
       .select([
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.sender_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .executeTakeFirstOrThrow()
+      .groupBy('tip.token_address')
+      .execute()
     const mostTipped = await ctx.db
       .selectFrom('tip')
       .innerJoin('member', 'member.id', 'tip.recipient_member_id')
       .select([
         'member.provider_user_id',
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.sender_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .groupBy(['member.id', 'member.provider_user_id'])
-      .orderBy('amount', 'desc')
-      .orderBy('tip_count', 'desc')
-      .orderBy('member.provider_user_id', 'asc')
-      .executeTakeFirst()
+      .groupBy(['member.id', 'member.provider_user_id', 'tip.token_address'])
+      .execute()
+      .then(Slack.topCounterparty)
     const mostTippedBy = await ctx.db
       .selectFrom('tip')
       .innerJoin('member', 'member.id', 'tip.sender_member_id')
       .select([
         'member.provider_user_id',
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.recipient_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .groupBy(['member.id', 'member.provider_user_id'])
-      .orderBy('amount', 'desc')
-      .orderBy('tip_count', 'desc')
-      .orderBy('member.provider_user_id', 'asc')
-      .executeTakeFirst()
+      .groupBy(['member.id', 'member.provider_user_id', 'tip.token_address'])
+      .execute()
+      .then(Slack.topCounterparty)
 
     await postPrivateReply(
       event,
       event.user,
       [
         'Your tip stats',
-        `Received ${formatCurrencyAmount(formatAmount(Number(received.amount)), 'USD')} (${Number(received.tip_count)} ${Number(received.tip_count) === 1 ? 'tip' : 'tips'})`,
-        `Tipped ${formatCurrencyAmount(formatAmount(Number(sent.amount)), 'USD')} (${Number(sent.tip_count)} ${Number(sent.tip_count) === 1 ? 'tip' : 'tips'})`,
+        `Received ${Slack.formatCurrencyTotals(received)} (${Slack.tipCount(received)} ${Slack.tipCount(received) === 1 ? 'tip' : 'tips'})`,
+        `Tipped ${Slack.formatCurrencyTotals(sent)} (${Slack.tipCount(sent)} ${Slack.tipCount(sent) === 1 ? 'tip' : 'tips'})`,
         `Most tipped ${
           mostTipped
-            ? `<@${mostTipped.provider_user_id}> ${formatCurrencyAmount(formatAmount(Number(mostTipped.amount)), 'USD')} (${Number(mostTipped.tip_count)} ${Number(mostTipped.tip_count) === 1 ? 'tip' : 'tips'})`
+            ? `<@${mostTipped.providerUserId}> ${Slack.formatCurrencyTotals(mostTipped.rows)} (${Slack.tipCount(mostTipped.rows)} ${Slack.tipCount(mostTipped.rows) === 1 ? 'tip' : 'tips'})`
             : 'None'
         }`,
         `Most tipped by ${
           mostTippedBy
-            ? `<@${mostTippedBy.provider_user_id}> ${formatCurrencyAmount(formatAmount(Number(mostTippedBy.amount)), 'USD')} (${Number(mostTippedBy.tip_count)} ${Number(mostTippedBy.tip_count) === 1 ? 'tip' : 'tips'})`
+            ? `<@${mostTippedBy.providerUserId}> ${Slack.formatCurrencyTotals(mostTippedBy.rows)} (${Slack.tipCount(mostTippedBy.rows)} ${Slack.tipCount(mostTippedBy.rows) === 1 ? 'tip' : 'tips'})`
             : 'None'
         }`,
       ].join('\n'),
@@ -3749,7 +3751,11 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       settingsProviderId: provider.id,
       source: 'reaction',
       tokenAddress:
-        Tempo.getCurrencyEmojiTokenAddress(context.workspace.chain_id, event.reaction) ?? undefined,
+        Tempo.getCurrencyEmojiTokenAddress(
+          context.workspace.chain_id,
+          event.reaction,
+          context.workspace.default_token_address,
+        ) ?? undefined,
       workspaceProviderId: workspace.provider_id,
     }).catch(failOnLastAttempt)
     if (result.ok && result.status === 'queued') {
@@ -3837,7 +3843,11 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     settingsProviderId: provider.id,
     source: 'reaction',
     tokenAddress:
-      Tempo.getCurrencyEmojiTokenAddress(context.workspace.chain_id, event.reaction) ?? undefined,
+      Tempo.getCurrencyEmojiTokenAddress(
+        context.workspace.chain_id,
+        event.reaction,
+        context.workspace.default_token_address,
+      ) ?? undefined,
     workspaceProviderId: workspace.provider_id,
   }).catch(failOnLastAttempt)
 
