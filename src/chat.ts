@@ -338,27 +338,36 @@ export function getSlack() {
   })
   // A tip reads its installation 4 or 5 times, each a Durable Object read and a decrypt, so each
   // Worker keeps installations briefly. Overriding the instance method covers chat-sdk's own reads.
-  const cache = new Map<string, { expiresAt: number; value: ReturnType<typeof getInstallation> }>()
+  // It keeps only finished reads: a request must not wait on a read another request started,
+  // which stalls if that request is canceled.
   const getInstallation = slack.getInstallation.bind(slack)
-  slack.getInstallation = (teamId) => {
+  const cache = new Map<
+    string,
+    { expiresAt: number; installation: NonNullable<Awaited<ReturnType<typeof getInstallation>>> }
+  >()
+  // Counts each team's writes, so a read that started before an install or uninstall is not kept.
+  const writes = new Map<string, number>()
+  // Tokens Slack rejected, so a read that was in flight when it rejected one does not cache it.
+  const rejectedTokens = new Set<string>()
+  slack.getInstallation = async (teamId) => {
     const cached = cache.get(teamId)
-    if (cached && cached.expiresAt > Date.now()) return cached.value
-    const value = getInstallation(teamId)
-    cache.set(teamId, { expiresAt: Date.now() + 60 * 1000, value }) // 1 minute
-    // Misses and failures are read again next time, so a new install shows up at once.
-    value.then(
-      (installation) => {
-        if (!installation) cache.delete(teamId)
-      },
-      () => cache.delete(teamId),
-    )
-    return value
+    if (cached && cached.expiresAt > Date.now()) return cached.installation
+    const write = writes.get(teamId)
+    const installation = await getInstallation(teamId)
+    // Misses are read again next time, so a new install shows up at once.
+    if (installation && writes.get(teamId) === write && !rejectedTokens.has(installation.botToken))
+      cache.set(teamId, { expiresAt: Date.now() + 60 * 1000, installation }) // 1 minute
+    return installation
   }
   for (const method of ['deleteInstallation', 'setInstallation'] as const) {
     const write = slack[method].bind(slack) as (teamId: string, ...rest: never[]) => Promise<void>
     slack[method] = ((teamId: string, ...rest: never[]) => {
+      writes.set(teamId, (writes.get(teamId) ?? 0) + 1)
       cache.delete(teamId)
-      return write(teamId, ...rest).finally(() => cache.delete(teamId))
+      return write(teamId, ...rest).finally(() => {
+        writes.set(teamId, (writes.get(teamId) ?? 0) + 1)
+        cache.delete(teamId)
+      })
     }) as never
   }
   // Another Worker may have stored a reinstall's new token, so drop any installation whose token
@@ -371,10 +380,9 @@ export function getSlack() {
         !['account_inactive', 'invalid_auth', 'not_authed', 'token_revoked'].includes(String(error))
       )
         return
+      rejectedTokens.add(token)
       for (const [teamId, entry] of cache)
-        void entry.value.then((installation) => {
-          if (installation?.botToken === token) cache.delete(teamId)
-        })
+        if (entry.installation.botToken === token) cache.delete(teamId)
     }
     if (result instanceof Promise)
       result.then(
