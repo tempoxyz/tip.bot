@@ -1,6 +1,6 @@
 import { AbiFunction, Address, Hex, Secp256k1, Signature } from 'ox'
 import { AccountConfig, KeyAuthorization } from 'ox/tempo'
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import * as AccessKey from '#/lib/accessKey.ts'
 import * as Claim from '#/lib/claim.ts'
 import * as Tempo from '#/lib/tempo.ts'
@@ -25,6 +25,15 @@ const permissions = {
   ),
 } satisfies ReturnType<typeof TempoId.permissions>
 const calls = ClaimTest.getCalls({ config, keyAddress: key.address, owner, permissions })
+const tempoIdEnv = {
+  TEMPO_ID_CLIENT_ID: 'https://__PREVIEW_APEX__.tip.bot',
+  TEMPO_ID_CLIENT_SECRET: 'secret',
+  TEMPO_ID_URL: 'https://id.tempo.xyz',
+} satisfies Pick<Env, 'TEMPO_ID_CLIENT_ID' | 'TEMPO_ID_CLIENT_SECRET' | 'TEMPO_ID_URL'>
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 test('creates a claimable account owned by one key', () => {
   expect(config.owners).toEqual([{ owner: key.address, weight: 1 }])
@@ -145,6 +154,51 @@ test('refuses claim transactions that do more than the claim', () => {
     expect(() => Claim.verify({ config, keyAddress: key.address, pending, permissions })).toThrow(
       message,
     )
+})
+
+test("keeps Tempo ID's polling interval, or RFC 8628's 5 seconds without one", async () => {
+  const claim = Claim.getClaim(
+    {
+      chain_id: Tempo.chainLookup.localnet,
+      config: JSON.stringify(AccountConfig.toRpc(config)),
+      key_address: key.address,
+    },
+    permissions,
+  )
+  const device = {
+    device_code: 'device-code',
+    expires_in: 600, // 10 minutes
+    verification_uri_complete: 'https://id.tempo.xyz/device?user_code=CLAIM-CODE',
+  }
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ ...device, interval: 7 }))
+    .mockResolvedValueOnce(Response.json(device))
+
+  const results = [
+    await Claim.requestDeviceCode(tempoIdEnv, claim),
+    await Claim.requestDeviceCode(tempoIdEnv, claim),
+  ]
+
+  expect(results.map((result) => result.interval)).toEqual([7, 5])
+})
+
+test('tells a slow_down poll from a pending one', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ error: 'authorization_pending' }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ error: 'slow_down' }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ error: 'access_denied' }, { status: 400 }))
+
+  const results = [
+    await Claim.pollDeviceCode(tempoIdEnv, 'device-code'),
+    await Claim.pollDeviceCode(tempoIdEnv, 'device-code'),
+    await Claim.pollDeviceCode(tempoIdEnv, 'device-code'),
+  ]
+
+  expect(results).toEqual([
+    { status: 'pending' },
+    { status: 'slow_down' },
+    { message: 'The claim was declined in Tempo ID.', status: 'failed' },
+  ])
 })
 
 test('stores a key authorization with the permissions of the claimed key', () => {

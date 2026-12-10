@@ -310,24 +310,33 @@ export async function handleTipRequest(
       kind: trackedAccessKeyLimitExceeded ? 'onetime_payment' : undefined,
     })
 
-  if (
-    !recipient &&
-    Claim.isEnabled(env) &&
-    input.provider === 'slack' &&
-    input.source !== 'reaction'
-  ) {
-    // Tips to a member without a wallet land in a claimable account, which they claim on connect.
-    // Reaction tips still queue, since their aggregate messages count queued tips.
-    const member = await getOrCreatePendingRecipientMember(db, executionWorkspace, input.provider, {
-      recipientProviderLabel: input.recipientProviderLabel,
-      recipientProviderUserId: input.recipientProviderUserId,
-      recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
-    })
-    if (!member.provider_identity_id) throw new Error('Recipient has no provider identity.')
-    const claimable = await Claim.getOrCreate(env, db, {
-      chainId: executionWorkspace.chain_id,
-      providerIdentityId: member.provider_identity_id,
-    })
+  // Tips to a member without a wallet land in a claimable account, which they claim on connect.
+  // Reaction tips still queue, since their aggregate messages count queued tips, and so do tips to a
+  // member who claimed an account and disconnected it.
+  const claimable =
+    !recipient && Claim.isEnabled(env) && input.provider === 'slack' && input.source !== 'reaction'
+      ? await (async () => {
+          const member = await getOrCreatePendingRecipientMember(
+            db,
+            executionWorkspace,
+            input.provider,
+            {
+              recipientProviderLabel: input.recipientProviderLabel,
+              recipientProviderUserId: input.recipientProviderUserId,
+              recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
+            },
+          )
+          if (!member.provider_identity_id) throw new Error('Recipient has no provider identity.')
+          const account = await Claim.getOrCreate(env, db, {
+            chainId: executionWorkspace.chain_id,
+            // The account refunds the tip when its pending tip would have expired.
+            expiresAt: accessKey.expires_at,
+            providerIdentityId: member.provider_identity_id,
+          })
+          return account ? { account, member } : undefined
+        })()
+      : undefined
+  if (claimable) {
     const result = await submitTip(env, db, {
       accessKeyId: accessKey.id,
       accessKeyPrivateKey: await AccessKey.decrypt(env, accessKey.ciphertext),
@@ -341,12 +350,12 @@ export async function handleTipRequest(
       providerThreadId: input.providerThreadId,
       recipient: {
         account: {
-          address: claimable.account_address,
-          created_at: claimable.account_created_at,
-          id: claimable.account_id,
-          updated_at: claimable.account_updated_at,
+          address: claimable.account.account_address,
+          created_at: claimable.account.account_created_at,
+          id: claimable.account.account_id,
+          updated_at: claimable.account.account_updated_at,
         },
-        member,
+        member: claimable.member,
       },
       recipientProviderUserId: input.recipientProviderUserId,
       sender,

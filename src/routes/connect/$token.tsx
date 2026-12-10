@@ -99,7 +99,12 @@ function Claim(props: { error?: string | undefined; token: string }) {
       const response = await rpc.api.account.link[':token'].claim.$post({
         param: { token: props.token },
       })
-      const json = (await response.json()) as { message?: string; ok: boolean; status?: string }
+      const json = (await response.json()) as {
+        interval?: number
+        message?: string
+        ok: boolean
+        status?: string
+      }
       if (!json.ok) throw new Error(json.message ?? 'The claim failed.')
       if (json.status === 'connected')
         await navigate({
@@ -107,10 +112,14 @@ function Claim(props: { error?: string | undefined; token: string }) {
           search: { status: 'connected' },
           to: '/connect/$token',
         })
-      return json.status
+      return json
     },
     queryKey: ['account-link-claim', props.token],
-    refetchInterval: (query) => (query.state.error ? false : 3 * 1000), // 3 seconds
+    // Tempo ID's page stays in front while the member approves, so polling continues in the
+    // background, at the interval Tempo ID asks for.
+    refetchInterval: (query) =>
+      query.state.error ? false : (query.state.data?.interval ?? 5) * 1000, // 5 seconds
+    refetchIntervalInBackground: true,
     retry: false,
   })
   const error =

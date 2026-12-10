@@ -1,7 +1,9 @@
 import { Address, Base64, Hex, Secp256k1, Signature } from 'ox'
 import { AccountConfig, KeyAuthorization, TxEnvelopeTempo } from 'ox/tempo'
 import { createClient, decodeFunctionData, http } from 'viem'
-import { Abis, Actions, Addresses } from 'viem/tempo'
+import { privateKeyToAccount } from 'viem/accounts'
+import { sendTransactionSync } from 'viem/actions'
+import { Abis, Account, Actions, Addresses } from 'viem/tempo'
 import * as AccessKey from '#/lib/accessKey.ts'
 import * as Nanoid from '#/lib/nanoid.ts'
 import * as Tempo from '#/lib/tempo.ts'
@@ -38,13 +40,18 @@ export function createConfig(owner: Address.Address) {
 }
 
 /**
- * Returns the claimable account of a provider identity on a chain, and creates it first without one:
- * an `account` row for its address, and the encrypted key of its sole owner.
+ * Returns the open claimable account of a provider identity on a chain, and creates it first without
+ * one: an `account` row for its address, and the encrypted key of its sole owner. Returns
+ * `undefined` once the identity claimed its account on the chain, such as before a disconnect, so
+ * its tips queue as pending tips instead of paying a wallet it left.
+ *
+ * `expiresAt` is the end of the tip's pending-tip window, the expiry of its sender's access key: the
+ * account refunds its tips once the last of their windows ends.
  */
 export async function getOrCreate(
   env: Pick<Env, 'SECRET_KEY'>,
   db: DB.Type,
-  input: { chainId: number; providerIdentityId: string },
+  input: { chainId: number; expiresAt: string; providerIdentityId: string },
 ) {
   const select = () =>
     db
@@ -58,9 +65,20 @@ export async function getOrCreate(
       ])
       .where('claimable_account.provider_identity_id', '=', input.providerIdentityId)
       .where('claimable_account.chain_id', '=', input.chainId)
+      .where('claimable_account.swept_at', 'is', null)
       .executeTakeFirst()
   const existing = await select()
-  if (existing) return existing
+  if (existing?.claimed_at) return undefined
+  if (existing) {
+    if (existing.expires_at >= input.expiresAt) return existing
+    await db
+      .updateTable('claimable_account')
+      .set({ expires_at: input.expiresAt, updated_at: new Date().toISOString() })
+      .where('id', '=', existing.id)
+      .where('expires_at', '<', input.expiresAt)
+      .execute()
+    return { ...existing, expires_at: input.expiresAt }
+  }
 
   const key = AccessKey.generate()
   const config = createConfig(key.address)
@@ -83,19 +101,22 @@ export async function getOrCreate(
       claimed_at: null,
       config: JSON.stringify(AccountConfig.toRpc(config)),
       created_at: now,
+      expires_at: input.expiresAt,
       id: Nanoid.generate(),
       key_address: key.address,
       key_ciphertext: await AccessKey.encrypt(env, key.privateKey),
       provider_identity_id: input.providerIdentityId,
       updated_at: now,
     })
-    .onConflict((oc) => oc.columns(['provider_identity_id', 'chain_id']).doNothing())
+    // The identity's open account on the chain is unique.
+    .onConflict((oc) => oc.doNothing())
     .executeTakeFirst()
   // A concurrent tip created the account first, so this address receives nothing.
   if (!inserted.numInsertedOrUpdatedRows)
     await db.deleteFrom('account').where('id', '=', accountId).execute()
   const row = await select()
   if (!row) throw new Error('Claimable account was not created.')
+  if (row.claimed_at) return undefined
   return row
 }
 
@@ -266,6 +287,7 @@ export async function requestDeviceCode(
     error?: string
     error_description?: string
     expires_in?: number
+    interval?: number
     verification_uri_complete?: string
   }
   if (!response.ok || !json.device_code || !json.verification_uri_complete)
@@ -273,13 +295,16 @@ export async function requestDeviceCode(
   return {
     deviceCode: json.device_code,
     expiresAt: new Date(Date.now() + (json.expires_in ?? 600) * 1000).toISOString(), // 10 minutes
+    // RFC 8628 §3.2: a client polls every 5 seconds without an `interval`.
+    interval: json.interval ?? 5, // 5 seconds
     verificationUri: json.verification_uri_complete,
   }
 }
 
 /**
- * Polls the claim's device code once. Returns `pending` until the member approves, the claim to
- * sign once they do, `approved` once Tempo ID issues tokens, or `failed`.
+ * Polls the claim's device code once. Returns `pending` until the member approves, `slow_down`
+ * when Tempo ID asks for a longer interval, the claim to sign once they approve, `approved` once
+ * Tempo ID issues tokens, or `failed`.
  */
 export async function pollDeviceCode(
   env: Pick<Env, 'TEMPO_ID_CLIENT_ID' | 'TEMPO_ID_CLIENT_SECRET' | 'TEMPO_ID_URL'>,
@@ -289,6 +314,7 @@ export async function pollDeviceCode(
   | { claim: Pending; status: 'claim' }
   | { message: string; status: 'failed' }
   | { status: 'pending' }
+  | { status: 'slow_down' }
 > {
   const response = await fetch(new URL('/oauth2/token', env.TEMPO_ID_URL), {
     body: withClient(
@@ -306,8 +332,8 @@ export async function pollDeviceCode(
     error_description?: string
   }
   if (json.error === 'claim_pending' && json.claim) return { claim: json.claim, status: 'claim' }
-  if (json.error === 'authorization_pending' || json.error === 'slow_down')
-    return { status: 'pending' }
+  if (json.error === 'authorization_pending') return { status: 'pending' }
+  if (json.error === 'slow_down') return { status: 'slow_down' }
   return {
     message: (() => {
       if (json.error === 'access_denied') return 'The claim was declined in Tempo ID.'
@@ -353,7 +379,7 @@ export async function submit(
 
 /**
  * Checks onchain that the claim landed: the account has left its Tipbot-owned configuration, and
- * Tipbot's key is an access key of the account.
+ * Tipbot's key is an access key of the account. Returns the key's expiry once it did, or `false`.
  */
 export async function isClaimed(
   env: Pick<Env, 'RPC_CREDENTIALS' | 'RPC_URL_MAINNET' | 'RPC_URL_TESTNET'>,
@@ -374,7 +400,140 @@ export async function isClaimed(
   if (BigInt(commitment) === 0n) return false
   if (commitment === AccountConfig.getCommitment(input.config)) return false
   if (metadata.isRevoked) return false
-  return metadata.expiry > BigInt(Math.floor(Date.now() / 1000))
+  if (metadata.expiry <= BigInt(Math.floor(Date.now() / 1000))) return false
+  return { expiresAt: new Date(Number(metadata.expiry) * 1000).toISOString() }
+}
+
+/**
+ * Sweeps an open claimable account's balance with its owner's key, which closes it: `refund` returns
+ * each tip to its sender, and `forward` sends the whole balance to `to`, the wallet its member
+ * connected instead. Tipbot's fee payer pays the fee, so every tip leaves whole. Returns `undefined`
+ * for an account that is closed, claimed, or claimed onchain without its link, which only its member
+ * can spend.
+ */
+export async function sweep(
+  env: Pick<
+    Env,
+    | 'FEE_PAYER_PRIVATE_KEY_MAINNET'
+    | 'FEE_PAYER_PRIVATE_KEY_TESTNET'
+    | 'RPC_CREDENTIALS'
+    | 'RPC_URL_MAINNET'
+    | 'RPC_URL_TESTNET'
+    | 'SECRET_KEY'
+  >,
+  db: DB.Type,
+  input:
+    | { id: string; kind: 'forward'; to: Address.Address }
+    | { id: string; kind: 'refund'; to?: undefined },
+) {
+  const row = await db
+    .selectFrom('claimable_account')
+    .innerJoin('account', 'account.id', 'claimable_account.account_id')
+    .selectAll('claimable_account')
+    .select('account.address as account_address')
+    .where('claimable_account.id', '=', input.id)
+    .where('claimable_account.claimed_at', 'is', null)
+    .where('claimable_account.swept_at', 'is', null)
+    .executeTakeFirst()
+  if (!row) return undefined
+  const config = getConfig(row)
+  const client = createClient({
+    chain: Tempo.getChain(row.chain_id),
+    transport: http(Tempo.getRpcUrl(env, row.chain_id)),
+  })
+  const account = Address.checksum(AccountConfig.getAddress(config))
+  const commitment = await Actions.accounts.getConfigCommitment(client, { account })
+  // A claim moved the account to its member's passkey, so Tipbot's key no longer signs for it.
+  if (BigInt(commitment) !== 0n && commitment !== AccountConfig.getCommitment(config))
+    return undefined
+
+  // Taking the row first keeps one sweep of the account, such as a connect's and the cron's.
+  const now = new Date().toISOString()
+  const taken = await db
+    .updateTable('claimable_account')
+    .set({ sweep_kind: input.kind, swept_at: now, updated_at: now })
+    .where('id', '=', row.id)
+    .where('claimed_at', 'is', null)
+    .where('swept_at', 'is', null)
+    .executeTakeFirst()
+  if (!taken.numUpdatedRows) return undefined
+  try {
+    const tips = await db
+      .selectFrom('tip')
+      .innerJoin('account', 'account.id', 'tip.sender_id')
+      .select(['account.address as sender_address', 'tip.amount', 'tip.token_address'])
+      .where('tip.recipient_id', '=', row.account_id)
+      .where('tip.chain_id', '=', row.chain_id)
+      .where('tip.confirmed_at', 'is not', null)
+      .orderBy('tip.created_at', 'asc')
+      .execute()
+    const tokens = [...new Set(tips.map((tip) => Address.checksum(tip.token_address)))]
+    const balances = new Map(
+      await Promise.all(
+        tokens.map(
+          async (token) =>
+            [token, (await Actions.token.getBalance(client, { account, token })).amount] as const,
+        ),
+      ),
+    )
+    const transfers = (() => {
+      if (input.kind === 'forward')
+        return tokens.map((token) => ({ amount: balances.get(token)!, to: input.to, token }))
+      // Each tip returns to its sender, oldest first, as far as the balance covers it.
+      const remaining = new Map(balances)
+      return tips.map((tip) => {
+        const token = Address.checksum(tip.token_address)
+        const amount =
+          BigInt(tip.amount) < remaining.get(token)! ? BigInt(tip.amount) : remaining.get(token)!
+        remaining.set(token, remaining.get(token)! - amount)
+        return { amount, to: Address.checksum(tip.sender_address), token }
+      })
+    })().filter((transfer) => transfer.amount > 0n)
+    const transactionHash = await (async () => {
+      if (!transfers.length) return null
+      const feePayerPrivateKey = Tempo.getFeePayerPrivateKey(env, row.chain_id)
+      if (!feePayerPrivateKey) throw new Error('Tipbot fee payer is not configured.')
+      const receipt = await sendTransactionSync(client, {
+        account: Account.fromConfig({
+          owners: [
+            {
+              owner: Account.fromSecp256k1(await AccessKey.decrypt(env, row.key_ciphertext)),
+              weight: 1,
+            },
+          ],
+          salt: config.salt,
+          threshold: config.threshold,
+        }),
+        calls: transfers.map((transfer) =>
+          Actions.token.transfer.call({
+            amount: transfer.amount,
+            to: transfer.to,
+            token: transfer.token,
+          }),
+        ),
+        chain: Tempo.getChain(row.chain_id),
+        feePayer: privateKeyToAccount(feePayerPrivateKey),
+        feeToken: Tempo.getDefaultTokenAddress(row.chain_id),
+        nonceKey: 'expiring',
+      } as never)
+      if (receipt.status !== 'success') throw new Error('Claimable account sweep reverted.')
+      return receipt.transactionHash
+    })()
+    await db
+      .updateTable('claimable_account')
+      .set({ sweep_transaction_hash: transactionHash, updated_at: new Date().toISOString() })
+      .where('id', '=', row.id)
+      .execute()
+    return { kind: input.kind, transactionHash, transfers }
+  } catch (error) {
+    // A failed sweep leaves the account open, so the next sweep tries again.
+    await db
+      .updateTable('claimable_account')
+      .set({ sweep_kind: null, swept_at: null, updated_at: new Date().toISOString() })
+      .where('id', '=', row.id)
+      .execute()
+    throw error
+  }
 }
 
 /**

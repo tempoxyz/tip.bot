@@ -136,6 +136,7 @@ export const api = new Hono<AppEnv>()
       .select([
         'account_link_token.access_key_expires_at',
         'account_link_token.claim_expires_at',
+        'account_link_token.claimable_account_id',
         'account_link_token.expires_at',
         'account_link_token.id',
         'account_link_token.used_at',
@@ -153,6 +154,8 @@ export const api = new Hono<AppEnv>()
       return c.redirect(`/connect/${c.req.param('token')}`, 302)
 
     // A member with tips in a claimable account claims it, unless they chose to connect without it.
+    // The account may be on another chain than the link's, such as a Slack Connect tip's, so the
+    // claim runs on the account's own chain.
     const claimable =
       c.req.query('claim') !== 'skip' && link.provider_identity_id
         ? await getUnclaimedAccount(c.var.db, {
@@ -163,12 +166,36 @@ export const api = new Hono<AppEnv>()
     if (claimable) {
       const url = new URL(`/connect/${c.req.param('token')}`, c.req.url)
       url.searchParams.set('status', 'claim')
-      if (link.claim_expires_at && Date.now() < new Date(link.claim_expires_at).getTime())
+      if (
+        link.claimable_account_id === claimable.id &&
+        link.claim_expires_at &&
+        Date.now() < new Date(link.claim_expires_at).getTime()
+      )
         return c.redirect(url.toString(), 302)
       try {
+        // A claim that landed onchain without its link, such as one whose poll failed after Tempo
+        // ID broadcast it, connects now: a new claim of the account could never land.
+        const claimed = await Claim.isClaimed(c.env, {
+          chainId: claimable.chain_id,
+          config: Claim.getConfig(claimable),
+          keyAddress: claimable.key_address,
+        })
+        if (claimed)
+          return c.redirect(
+            await getResultUrl(
+              `/connect/${c.req.param('token')}`,
+              await finishClaim(c, {
+                claimable,
+                expiresAt: claimed.expiresAt,
+                link,
+                token: c.req.param('token'),
+              }),
+            ),
+            302,
+          )
         const device = await Claim.requestDeviceCode(
           c.env,
-          Claim.getClaim(claimable, getLinkPermissions(link)),
+          Claim.getClaim(claimable, getLinkPermissions(link, claimable.chain_id)),
         )
         await c.var.db
           .updateTable('account_link_token')
@@ -178,7 +205,10 @@ export const api = new Hono<AppEnv>()
               Hex.fromString(device.deviceCode),
             ),
             claim_expires_at: device.expiresAt,
+            claim_interval: device.interval,
+            claim_polled_at: null,
             claim_verification_uri: device.verificationUri,
+            claimable_account_id: claimable.id,
           })
           .where('id', '=', link.id)
           .execute()
@@ -232,6 +262,8 @@ export const api = new Hono<AppEnv>()
       .select([
         'account_link_token.access_key_expires_at',
         'account_link_token.claim_device_code_ciphertext',
+        'account_link_token.claim_interval',
+        'account_link_token.claimable_account_id',
         'account_link_token.expires_at',
         'account_link_token.id',
         'account_link_token.used_at',
@@ -254,44 +286,105 @@ export const api = new Hono<AppEnv>()
         },
         404,
       )
-    const claimable = link.provider_identity_id
-      ? await getUnclaimedAccount(c.var.db, {
-          chainId: link.chain_id,
-          providerIdentityId: link.provider_identity_id,
-        })
-      : undefined
-    if (!claimable || !link.claim_device_code_ciphertext)
+    const claimable =
+      link.claimable_account_id && link.provider_identity_id
+        ? await c.var.db
+            .selectFrom('claimable_account')
+            .innerJoin('account', 'account.id', 'claimable_account.account_id')
+            .selectAll('claimable_account')
+            .select('account.address as account_address')
+            .where('claimable_account.id', '=', link.claimable_account_id)
+            .where('claimable_account.provider_identity_id', '=', link.provider_identity_id)
+            .where('claimable_account.claimed_at', 'is', null)
+            .executeTakeFirst()
+        : undefined
+    if (!claimable)
       return c.json({ message: 'This link has no claim to finish.', ok: false as const }, 409)
 
+    const config = Claim.getConfig(claimable)
+    // RFC 8628 §3.2: a client polls every 5 seconds without an `interval`.
+    const interval = link.claim_interval ?? 5 // 5 seconds
+    const pending = (seconds: number) =>
+      c.json({ interval: seconds, ok: true as const, status: 'pending' as const })
+    // A claim that landed onchain connects, whatever happened to its device code: its owner swap
+    // cannot be undone, so a new claim of the account could never land.
+    const recover = async () => {
+      const claimed = await Claim.isClaimed(c.env, {
+        chainId: claimable.chain_id,
+        config,
+        keyAddress: claimable.key_address,
+      }).catch((error) => {
+        console.error('Claim check failed:', error)
+        return false as const
+      })
+      if (!claimed) return undefined
+      return await finishClaim(c, {
+        claimable,
+        expiresAt: claimed.expiresAt,
+        link,
+        token: c.req.param('token'),
+      })
+    }
     const failed = async (message: string) => {
+      const recovered = await recover()
+      if (recovered) return recovered
       // A new claim starts from a new device code.
       await c.var.db
         .updateTable('account_link_token')
         .set({
           claim_device_code_ciphertext: null,
           claim_expires_at: null,
+          claim_interval: null,
+          claim_polled_at: null,
           claim_verification_uri: null,
         })
         .where('id', '=', link.id)
         .execute()
       return c.json({ message, ok: false as const }, 400)
     }
+    if (!link.claim_device_code_ciphertext)
+      return (
+        (await recover()) ??
+        c.json({ message: 'This link has no claim to finish.', ok: false as const }, 409)
+      )
+
     try {
-      const config = Claim.getConfig(claimable)
-      const permissions = getLinkPermissions(link)
+      // RFC 8628 §3.5: polls of Tempo ID wait `interval` seconds since the last, across every tab of
+      // the page, so only the request that takes the slot polls.
+      const now = new Date()
+      const slot = await c.var.db
+        .updateTable('account_link_token')
+        .set({ claim_polled_at: now.toISOString() })
+        .where('id', '=', link.id)
+        .where((eb) =>
+          eb.or([
+            eb('claim_polled_at', 'is', null),
+            eb('claim_polled_at', '<=', new Date(now.getTime() - interval * 1000).toISOString()),
+          ]),
+        )
+        .executeTakeFirst()
+      if (!slot.numUpdatedRows) return pending(interval)
       const poll = await Claim.pollDeviceCode(
         c.env,
         Hex.toString(await AccessKey.decrypt(c.env, link.claim_device_code_ciphertext)),
       )
-      if (poll.status === 'pending')
-        return c.json({ ok: true as const, status: 'pending' as const })
+      if (poll.status === 'pending') return pending(interval)
+      if (poll.status === 'slow_down') {
+        // RFC 8628 §3.5: each `slow_down` adds 5 seconds to the interval for the rest of the claim.
+        await c.var.db
+          .updateTable('account_link_token')
+          .set({ claim_interval: interval + 5 }) // 5 seconds
+          .where('id', '=', link.id)
+          .execute()
+        return pending(interval + 5)
+      }
       if (poll.status === 'failed') return await failed(poll.message)
       if (poll.status === 'claim') {
         const verified = Claim.verify({
           config,
           keyAddress: claimable.key_address,
           pending: poll.claim,
-          permissions,
+          permissions: getLinkPermissions(link, claimable.chain_id),
         })
         const submitted = await Claim.submit(c.env, {
           id: poll.claim.id,
@@ -301,49 +394,20 @@ export const api = new Hono<AppEnv>()
           ),
         })
         // Tempo ID prepares a new claim on the next poll.
-        if (submitted.status === 'expired')
-          return c.json({ ok: true as const, status: 'pending' as const })
+        if (submitted.status === 'expired') return pending(interval)
       }
-      if (
-        !(await Claim.isClaimed(c.env, {
-          chainId: claimable.chain_id,
-          config,
-          keyAddress: claimable.key_address,
-        }))
-      )
-        return c.json({ ok: true as const, status: 'pending' as const })
-
-      const privateKey = await AccessKey.decrypt(c.env, claimable.key_ciphertext)
-      await c.var.db
-        .updateTable('account_link_token')
-        .set({
-          access_key_address: claimable.key_address,
-          access_key_ciphertext: claimable.key_ciphertext,
-          access_key_public_key: PublicKey.toHex(Secp256k1.getPublicKey({ privateKey })),
-        })
-        .where('id', '=', link.id)
-        .execute()
-      const response = await linkAccount(c, {
-        address: claimable.account_address,
-        claimed: {
-          serialized: JSON.stringify(
-            Claim.getKeyAuthorization({
-              account: Address.checksum(claimable.account_address),
-              permissions,
-              privateKey,
-            }),
-          ),
-        },
-        keyAuthorization: undefined,
+      const claimed = await Claim.isClaimed(c.env, {
+        chainId: claimable.chain_id,
+        config,
+        keyAddress: claimable.key_address,
+      })
+      if (!claimed) return pending(interval)
+      return await finishClaim(c, {
+        claimable,
+        expiresAt: claimed.expiresAt,
+        link,
         token: c.req.param('token'),
       })
-      if (!response.ok) return response
-      await c.var.db
-        .updateTable('claimable_account')
-        .set({ claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-        .where('id', '=', claimable.id)
-        .execute()
-      return c.json({ ok: true as const, status: 'connected' as const })
     } catch (error) {
       console.error('Claim failed:', error)
       return await failed(error instanceof Error ? error.message : 'The claim failed.')
@@ -1330,8 +1394,11 @@ async function linkAccount(
   c: Context<AppEnv>,
   body: {
     address: string
-    /** A claimed account, whose claim authorized the link's access key onchain. */
-    claimed?: { serialized: string } | undefined
+    /**
+     * A claimed account, whose claim authorized the link's access key onchain: on the claimable
+     * account's chain, for its token.
+     */
+    claimed?: { chainId: number; serialized: string; tokenAddress: string } | undefined
     disconnectExistingAccount?: boolean | undefined
     keyAuthorization: unknown
     token: string
@@ -1458,20 +1525,22 @@ async function linkAccount(
         .execute()
     }
 
+    const accessKeyChainId = body.claimed?.chainId ?? link.chain_id
+    const accessKeyTokenAddress = Address.checksum(
+      body.claimed?.tokenAddress ??
+        link.default_token_address ??
+        Tempo.getDefaultTokenAddress(link.chain_id),
+    )
     await c.var.db
       .deleteFrom('access_key')
       .where('account_id', '=', account.id)
-      .where('chain_id', '=', link.chain_id)
-      .where(
-        'token_address',
-        '=',
-        Address.checksum(link.default_token_address ?? Tempo.getDefaultTokenAddress(link.chain_id)),
-      )
+      .where('chain_id', '=', accessKeyChainId)
+      .where('token_address', '=', accessKeyTokenAddress)
       .execute()
     await c.var.db
       .deleteFrom('access_key')
       .where('account_id', '=', account.id)
-      .where('chain_id', '=', link.chain_id)
+      .where('chain_id', '=', accessKeyChainId)
       .where('token_address', 'is', null)
       .execute()
     await c.var.db
@@ -1482,15 +1551,13 @@ async function linkAccount(
         authorization: verified.serialized,
         // The claim authorized the key onchain, so tips never carry its key authorization.
         ...(body.claimed ? { authorization_used_at: now } : {}),
-        chain_id: link.chain_id,
+        chain_id: accessKeyChainId,
         ciphertext: link.access_key_ciphertext,
         created_at: now,
         expires_at: verified.expiresAt,
         id: Nanoid.generate(),
         revoked_at: null,
-        token_address: Address.checksum(
-          link.default_token_address ?? Tempo.getDefaultTokenAddress(link.chain_id),
-        ),
+        token_address: accessKeyTokenAddress,
         updated_at: now,
       })
       .execute()
@@ -1509,6 +1576,29 @@ async function linkAccount(
       })
       .where('id', '=', link.id)
       .execute()
+    // A member who connects another wallet instead of claiming gets their claimable accounts'
+    // balances there. The cron forwards any that fail here.
+    if (!body.claimed && link.member_provider_identity_id)
+      c.executionCtx.waitUntil(
+        (async () => {
+          const claimables = await c.var.db
+            .selectFrom('claimable_account')
+            .select('id')
+            .where('provider_identity_id', '=', link.member_provider_identity_id)
+            .where('account_id', '!=', account.id)
+            .where('claimed_at', 'is', null)
+            .where('swept_at', 'is', null)
+            .execute()
+          for (const claimable of claimables)
+            await Claim.sweep(c.env, c.var.db, {
+              id: claimable.id,
+              kind: 'forward',
+              to: Address.checksum(account.address),
+            })
+        })().catch((error) => {
+          console.error('Failed to forward claimable accounts after wallet connection:', error)
+        }),
+      )
     c.executionCtx.waitUntil(
       (async () => {
         const pendingTips = await c.var.db
@@ -2002,37 +2092,106 @@ function getTwitterPermissions(challenge: {
   })
 }
 
-/** Returns the page URL that shows a link or confirmation response: its status, error, and hash. */
-/** Returns the permissions of a link's access key, which a claim authorizes too. */
-function getLinkPermissions(link: {
-  access_key_expires_at: string
-  chain_id: number
-  default_token_address: string | null
-}) {
+/**
+ * Returns the permissions of a link's access key on a chain, which a claim authorizes too: the
+ * workspace's token on its own chain, and the chain's default token on another.
+ */
+function getLinkPermissions(
+  link: { access_key_expires_at: string; chain_id: number; default_token_address: string | null },
+  chainId: number,
+) {
   return TempoId.permissions({
-    chainId: link.chain_id,
+    chainId,
     expiresAt: link.access_key_expires_at,
     limit: BigInt(AccountLink.reusableAccessKeyLimit),
     periodSeconds: AccountLink.reusableAccessKeyPeriodSeconds,
-    tokenAddress: link.default_token_address ?? Tempo.getDefaultTokenAddress(link.chain_id),
+    tokenAddress:
+      (chainId === link.chain_id ? link.default_token_address : null) ??
+      Tempo.getDefaultTokenAddress(chainId),
   })
 }
 
+/**
+ * Returns the open claimable account that a connect link claims for its identity: the one on the
+ * link's chain first, then the oldest on any other.
+ */
 async function getUnclaimedAccount(
   db: DB.Type,
   input: { chainId: number; providerIdentityId: string },
 ) {
-  return await db
+  const rows = await db
     .selectFrom('claimable_account')
     .innerJoin('account', 'account.id', 'claimable_account.account_id')
     .selectAll('claimable_account')
     .select('account.address as account_address')
     .where('claimable_account.provider_identity_id', '=', input.providerIdentityId)
-    .where('claimable_account.chain_id', '=', input.chainId)
     .where('claimable_account.claimed_at', 'is', null)
-    .executeTakeFirst()
+    .where('claimable_account.swept_at', 'is', null)
+    .orderBy('claimable_account.created_at', 'asc')
+    .execute()
+  return rows.find((row) => row.chain_id === input.chainId) ?? rows[0]
 }
 
+/**
+ * Connects a claimed account through its link: the claim's key, which the claim authorized onchain
+ * until `expiresAt`, becomes the link's access key, and the account its wallet.
+ */
+async function finishClaim(
+  c: Context<AppEnv>,
+  input: {
+    claimable: {
+      account_address: string
+      chain_id: number
+      id: string
+      key_address: string
+      key_ciphertext: string
+    }
+    expiresAt: string
+    link: { chain_id: number; default_token_address: string | null; id: string }
+    token: string
+  },
+) {
+  const privateKey = await AccessKey.decrypt(c.env, input.claimable.key_ciphertext)
+  const permissions = getLinkPermissions(
+    { ...input.link, access_key_expires_at: input.expiresAt },
+    input.claimable.chain_id,
+  )
+  await c.var.db
+    .updateTable('account_link_token')
+    .set({
+      access_key_address: input.claimable.key_address,
+      access_key_ciphertext: input.claimable.key_ciphertext,
+      access_key_expires_at: input.expiresAt,
+      access_key_public_key: PublicKey.toHex(Secp256k1.getPublicKey({ privateKey })),
+    })
+    .where('id', '=', input.link.id)
+    .execute()
+  const response = await linkAccount(c, {
+    address: input.claimable.account_address,
+    claimed: {
+      chainId: input.claimable.chain_id,
+      serialized: JSON.stringify(
+        Claim.getKeyAuthorization({
+          account: Address.checksum(input.claimable.account_address),
+          permissions,
+          privateKey,
+        }),
+      ),
+      tokenAddress: permissions.limits[0]!.token,
+    },
+    keyAuthorization: undefined,
+    token: input.token,
+  })
+  if (!response.ok) return response
+  await c.var.db
+    .updateTable('claimable_account')
+    .set({ claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+    .where('id', '=', input.claimable.id)
+    .execute()
+  return c.json({ ok: true as const, status: 'connected' as const })
+}
+
+/** Returns the page URL that shows a link or confirmation response: its status, error, and hash. */
 async function getResultUrl(path: string, response: Response) {
   const url = new URL(path, 'http://tip.bot')
   const json = (await response

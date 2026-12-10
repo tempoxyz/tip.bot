@@ -2,6 +2,7 @@ import serverEntry from '@tanstack/react-start/server-entry'
 import { DurableObject } from 'cloudflare:workers'
 import { api } from '#/api.ts'
 import * as Chat from '#/chat.ts'
+import { sweepClaimableAccounts } from '#/crons/claim.ts'
 import { closeExpired } from '#/crons/close.ts'
 import { rpc } from '#/lib/rpc.ts'
 import * as TempoId from '#/lib/tempoId.ts'
@@ -52,7 +53,9 @@ export default {
     // TODO: cron union type gen
     // https://github.com/cloudflare/workers-sdk/pull/12740
     const crons = {
-      '* * * * *': closeExpired,
+      '* * * * *': async (env: Env, ctx: ExecutionContext) => {
+        await Promise.all([closeExpired(env, ctx), sweepClaimableAccounts(env, ctx)])
+      },
     } as const
     const task = crons[controller.cron as keyof typeof crons]
     if (task) ctx.waitUntil(task(env, ctx))
