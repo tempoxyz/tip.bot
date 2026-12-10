@@ -7327,6 +7327,14 @@ test('/tip receipt turns into a failure notice when its transaction never lands'
       .where('batch_id', '=', batch.id)
       .executeTakeFirstOrThrow(),
   ).toEqual({ confirmed_at: null, failure_reason: 'Tempo transaction expired before it landed.' })
+  // No other accepted tip carried the key's authorization, so the next tip sends it again.
+  expect(
+    await db
+      .selectFrom('access_key')
+      .select('authorization_used_at')
+      .where('id', '=', connected.accessKey.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ authorization_used_at: null })
   expect(history.messages?.find((message) => message.ts === receiptTs)?.text).toBe(
     `<@${Constants.slack.adminUserId}>'s tip to <@${Constants.slack.memberUserId}> didn't go through. Nothing was sent.`,
   )

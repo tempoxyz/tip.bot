@@ -7736,7 +7736,8 @@ export async function checkTipBatchInclusion(
     .where('included_at', 'is', null)
     .executeTakeFirst()
   if (!failed.numUpdatedRows) return
-  // A transaction that never landed never used the access key's authorization either.
+  // A transaction that never landed never used the access key's authorization either, unless
+  // another accepted batch carried it.
   if (!receipt)
     await db
       .updateTable('access_key')
@@ -7751,7 +7752,18 @@ export async function checkTipBatchInclusion(
           .where('access_key_id', 'is not', null)
           .$narrowType<{ access_key_id: string }>(),
       )
-      .where('authorization_used_at', '=', batch.updated_at)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('tip')
+              .innerJoin('tip_batch', 'tip_batch.id', 'tip.batch_id')
+              .select('tip.id')
+              .whereRef('tip.access_key_id', '=', 'access_key.id')
+              .where('tip_batch.status', '=', 'confirmed'),
+          ),
+        ),
+      )
       .execute()
   await db
     .updateTable('tip')
@@ -8357,6 +8369,7 @@ async function notifyFailedTipBatch(db: DB.Type, batchId: string) {
       'tip_batch.provider_channel_id',
       'tip_batch.provider_id',
       'tip_batch.provider_thread_id',
+      'tip_batch.source',
       'tip_batch.workspace_id',
     ])
     .where('tip_batch.id', '=', batchId)
@@ -8374,29 +8387,30 @@ async function notifyFailedTipBatch(db: DB.Type, batchId: string) {
   const channelId = batch.provider_channel_id.replace(/^slack:/, '')
   const text = `<@${batch.sender_provider_user_id}>'s tip to ${recipientMentions} didn't go through. Nothing was sent.`
   await getChat().initialize()
-  // Boosts are reaction tips too, so they go first.
-  if (isReceiptBoostIdempotencyKey(batch.idempotency_key)) {
-    if (batch.provider_thread_id)
-      await updateReceiptBoosts(batch.provider_id, {
-        channelId,
-        threadTs: batch.provider_thread_id,
-        workspaceId: batch.workspace_id,
-      })
-    return
-  }
-  if (isReactionTipIdempotencyKey(batch.idempotency_key)) {
-    // Reaction tips to connected members carry no thread, so the reaction records it.
+  // Boosts are reaction tips too. Their receipts list them, and their own replies or private
+  // notes are corrected below like any receipt.
+  const isBoost = isReceiptBoostIdempotencyKey(batch.idempotency_key)
+  if (isBoost && batch.provider_thread_id)
+    await updateReceiptBoosts(batch.provider_id, {
+      channelId,
+      threadTs: batch.provider_thread_id,
+      workspaceId: batch.workspace_id,
+    })
+  if (!isBoost && batch.source === 'reaction') {
+    // Reaction tips to connected members carry no thread, so the reaction records it. Queued
+    // reaction tips sent after their recipient connects carry it on the batch.
     const reactionTip = await db
       .selectFrom('reaction_tip')
       .select(['channel_id', 'thread_ts'])
       .where('workspace_id', '=', batch.workspace_id)
       .where('idempotency_key', '=', batch.idempotency_key)
       .executeTakeFirst()
-    if (reactionTip)
+    const threadTs = reactionTip?.thread_ts ?? batch.provider_thread_id
+    if (threadTs)
       await updateReactionTipAggregate(batch.provider_id, {
-        channelId: reactionTip.channel_id,
+        channelId: reactionTip?.channel_id ?? channelId,
         emptyText: text,
-        threadTs: reactionTip.thread_ts,
+        threadTs,
         workspaceId: batch.workspace_id,
       })
     return

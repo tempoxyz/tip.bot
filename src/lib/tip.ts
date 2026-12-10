@@ -2179,7 +2179,9 @@ async function submitTipBatch(
               db
                 .updateTable('access_key')
                 .set({ authorization_used_at: confirmedAt, updated_at: confirmedAt })
-                .where('id', '=', input.accessKeyId),
+                .where('id', '=', input.accessKeyId)
+                // A tip sent alongside may have recorded the key's first use already.
+                .where('authorization_used_at', 'is', null),
             ]
           : []),
       ].map((statement) => {
