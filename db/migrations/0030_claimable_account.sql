@@ -21,7 +21,7 @@ CREATE TABLE "claimable_account" (
   "updated_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- An identity has one account on a chain that is open or claimed; a swept one makes room for another.
+-- An identity has one account on a chain that is open or claimed, and a swept one makes room for another.
 CREATE UNIQUE INDEX "claimable_account_provider_identity_chain"
   ON "claimable_account" ("provider_identity_id", "chain_id")
   WHERE "swept_at" IS NULL;
