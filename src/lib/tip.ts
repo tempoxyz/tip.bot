@@ -1,5 +1,6 @@
 import * as AccessKey from '#/lib/accessKey.ts'
 import * as AccountLink from '#/lib/accountLink.ts'
+import * as Claim from '#/lib/claim.ts'
 import * as Confirmation from '#/lib/confirmation.ts'
 import * as DB from '#db/client.ts'
 import { replaceEmojiShortcodes } from '#/lib/emoji.ts'
@@ -33,6 +34,8 @@ export type TipResult =
   | {
       amount: string
       chainId: number
+      /** Whether the tip went to the recipient's claimable account. */
+      claimable?: boolean
       feePayer: 'sender' | 'sponsor'
       isDefaultToken: boolean
       memo: string | null
@@ -251,10 +254,16 @@ export async function handleTipRequest(
     getExistingTipResult(env, db, input, tokenAddress),
     getExistingPendingTipResult(env, db, input, tokenAddress),
     getConnectedMember(db, workspace.id, input.senderProviderUserId),
-    getConnectedRecipient(db, workspace, input.provider, {
-      recipientProviderUserId: input.recipientProviderUserId,
-      recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
-    }),
+    getConnectedRecipient(
+      db,
+      workspace,
+      input.provider,
+      {
+        recipientProviderUserId: input.recipientProviderUserId,
+        recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
+      },
+      executionWorkspace.chain_id,
+    ),
     (async () => {
       // Selects through the sender's member, so it runs alongside the sender lookup.
       return await db
@@ -309,6 +318,75 @@ export async function handleTipRequest(
     return await createConfirmationRequired(env, input, executionWorkspace, amount, tokenAddress, {
       kind: trackedAccessKeyLimitExceeded ? 'onetime_payment' : undefined,
     })
+
+  // Tips to a member without a wallet land in a claimable account, which they claim on connect.
+  // Reaction tips still queue, since their aggregate messages count queued tips, and so do tips to a
+  // member who claimed an account and disconnected it, and tips on another chain than the member's
+  // workspace, such as a Slack Connect tip across networks, since the member claims on that chain.
+  const claimable =
+    !recipient && Claim.isEnabled(env) && input.provider === 'slack' && input.source !== 'reaction'
+      ? await (async () => {
+          const member = await getOrCreatePendingRecipientMember(
+            db,
+            executionWorkspace,
+            input.provider,
+            {
+              recipientProviderLabel: input.recipientProviderLabel,
+              recipientProviderUserId: input.recipientProviderUserId,
+              recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
+            },
+          )
+          if (!member.provider_identity_id) throw new Error('Recipient has no provider identity.')
+          const chainId =
+            member.workspace_id === workspace.id
+              ? workspace.chain_id
+              : (
+                  await db
+                    .selectFrom('workspace')
+                    .select('chain_id')
+                    .where('id', '=', member.workspace_id)
+                    .executeTakeFirstOrThrow()
+                ).chain_id
+          if (chainId !== executionWorkspace.chain_id) return undefined
+          const account = await Claim.getOrCreate(env, db, {
+            chainId: executionWorkspace.chain_id,
+            // The account refunds the tip when its pending tip would have expired.
+            expiresAt: accessKey.expires_at,
+            providerIdentityId: member.provider_identity_id,
+          })
+          return account ? { account, member } : undefined
+        })()
+      : undefined
+  if (claimable) {
+    const result = await submitTip(env, db, {
+      accessKeyId: accessKey.id,
+      accessKeyPrivateKey: await AccessKey.decrypt(env, accessKey.ciphertext),
+      amount,
+      authorizationUsedAt: accessKey.authorization_used_at,
+      idempotencyKey: input.idempotencyKey,
+      keyAuthorization: KeyAuthorization.fromRpc(JSON.parse(accessKey.authorization) as never),
+      memo: input.memo,
+      providerChannelId: input.providerChannelId,
+      providerId: input.providerId,
+      providerThreadId: input.providerThreadId,
+      recipient: {
+        account: {
+          address: claimable.account.account_address,
+          created_at: claimable.account.account_created_at,
+          id: claimable.account.account_id,
+          updated_at: claimable.account.account_updated_at,
+        },
+        member: claimable.member,
+      },
+      recipientProviderUserId: input.recipientProviderUserId,
+      sender,
+      senderProviderUserId: input.senderProviderUserId,
+      source: input.source ?? 'command',
+      tokenAddress,
+      workspace: executionWorkspace,
+    })
+    return result.ok && result.status === 'sent' ? { ...result, claimable: true } : result
+  }
 
   if (!recipient)
     return await createPendingTip(env, db, {
@@ -467,7 +545,13 @@ export async function handleTipBatchRequest(
     getConnectedMember(db, workspace.id, input.senderProviderUserId),
     Promise.all(
       recipients.map((recipient) =>
-        getConnectedRecipient(db, workspace, input.provider, recipient),
+        getConnectedRecipient(
+          db,
+          workspace,
+          input.provider,
+          recipient,
+          executionWorkspace.chain_id,
+        ),
       ),
     ),
     (async () => {
@@ -899,7 +983,13 @@ export async function getConfirmationRecipientAddresses(env: Env, token: string)
   ]
   const addresses = [] as Address.Address[]
   for (const recipient of recipients) {
-    const connected = await getConnectedRecipient(db, workspace, payload.provider, recipient)
+    const connected = await getConnectedRecipient(
+      db,
+      workspace,
+      payload.provider,
+      recipient,
+      payload.chainId,
+    )
     if (!connected) throw new Error('Recipient needs to connect Tipbot before receiving payments.')
     addresses.push(Address.checksum(connected.account.address))
   }
@@ -939,7 +1029,13 @@ export async function confirmTipRequest(
   ]
   const connectedRecipients = [] as ConnectedMember[]
   for (const recipient of recipients) {
-    const connected = await getConnectedRecipient(db, workspace, payload.provider, recipient)
+    const connected = await getConnectedRecipient(
+      db,
+      workspace,
+      payload.provider,
+      recipient,
+      payload.chainId,
+    )
     if (!connected) throw new Error('Recipient needs to connect Tipbot before receiving payments.')
     connectedRecipients.push(connected)
   }
@@ -1047,7 +1143,13 @@ export async function confirmTipRequest(
   })
 }
 
-async function getConnectedMember(db: DB.Type, workspaceId: string, providerUserId: string) {
+/** Returns a member and their wallet, if they connected one, on `chainId` when given. */
+async function getConnectedMember(
+  db: DB.Type,
+  workspaceId: string,
+  providerUserId: string,
+  chainId?: number,
+) {
   const member = await db
     .selectFrom('member')
     .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
@@ -1068,6 +1170,21 @@ async function getConnectedMember(db: DB.Type, workspaceId: string, providerUser
     ])
     .where('member.workspace_id', '=', workspaceId)
     .where('member.provider_user_id', '=', providerUserId)
+    // A claimed account's member wallet takes tips only on the chain it was claimed on, where their
+    // passkey controls it.
+    .$if(chainId !== undefined, (qb) =>
+      qb.where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('claimable_account')
+              .select('claimable_account.id')
+              .whereRef('claimable_account.account_id', '=', 'account.id')
+              .where('claimable_account.chain_id', '!=', chainId!),
+          ),
+        ),
+      ),
+    )
     .executeTakeFirst()
   return member ? connectedMemberFromRow(member) : null
 }
@@ -1077,9 +1194,10 @@ async function getConnectedRecipient(
   workspace: Database.Selectable.workspace,
   provider: Database.Selectable.workspace['provider'],
   recipient: TipRecipientInput,
+  chainId?: number,
 ) {
   if (!recipient.recipientProviderWorkspaceId)
-    return await getConnectedMember(db, workspace.id, recipient.recipientProviderUserId)
+    return await getConnectedMember(db, workspace.id, recipient.recipientProviderUserId, chainId)
 
   const recipientWorkspace = await db
     .selectFrom('workspace')
@@ -1088,7 +1206,12 @@ async function getConnectedRecipient(
     .where('provider_id', '=', recipient.recipientProviderWorkspaceId)
     .executeTakeFirst()
   if (!recipientWorkspace) return null
-  return await getConnectedMember(db, recipientWorkspace.id, recipient.recipientProviderUserId)
+  return await getConnectedMember(
+    db,
+    recipientWorkspace.id,
+    recipient.recipientProviderUserId,
+    chainId,
+  )
 }
 
 type ConnectedMember = NonNullable<Awaited<ReturnType<typeof getConnectedMember>>>
@@ -1167,7 +1290,18 @@ export async function claimPendingTip(
     .execute()
 
   const sender = await getConnectedMemberById(db, pending.sender_member_id)
-  const recipient = await getConnectedMemberById(db, pending.recipient_member_id)
+  const recipient = await getConnectedMemberById(db, pending.recipient_member_id, pending.chain_id)
+  // A wallet claimed on another chain can't take this tip, so the tip waits for the member to
+  // connect one that can.
+  if (!recipient && (await getConnectedMemberById(db, pending.recipient_member_id))) {
+    await db
+      .updateTable('pending_tip')
+      .set({ status: 'pending', updated_at: new Date().toISOString() })
+      .where('id', '=', pending.id)
+      .where('status', '=', 'sending')
+      .execute()
+    return null
+  }
   const accessKey = pending.access_key_id
     ? await db
         .selectFrom('access_key')
@@ -1627,7 +1761,8 @@ async function getSentPendingTipResult(
   }
 }
 
-async function getConnectedMemberById(db: DB.Type, memberId: string) {
+/** Returns a member and their wallet, if they connected one, on `chainId` when given. */
+async function getConnectedMemberById(db: DB.Type, memberId: string, chainId?: number) {
   const member = await db
     .selectFrom('member')
     .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
@@ -1647,6 +1782,21 @@ async function getConnectedMemberById(db: DB.Type, memberId: string) {
       'member.workspace_id',
     ])
     .where('member.id', '=', memberId)
+    // A claimed account's member wallet takes tips only on the chain it was claimed on, where their
+    // passkey controls it.
+    .$if(chainId !== undefined, (qb) =>
+      qb.where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('claimable_account')
+              .select('claimable_account.id')
+              .whereRef('claimable_account.account_id', '=', 'account.id')
+              .where('claimable_account.chain_id', '!=', chainId!),
+          ),
+        ),
+      ),
+    )
     .executeTakeFirst()
   return member ? connectedMemberFromRow(member) : null
 }
