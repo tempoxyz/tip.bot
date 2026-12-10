@@ -920,6 +920,68 @@ test('refunds the tips of a claimable account in batches', async () => {
   })
 }, 120_000) // 120 seconds
 
+test('refunds a claimable account and keeps a token sent to it without a tip', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  // Someone sent the account a token that no tip paid in.
+  await sendAlphaUsd(claimable.account_address)
+  await expireClaimableAccount(claimable.id)
+  const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  const refunded = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(refunded?.transfers).toEqual([
+    { amount: 10_000n, to: sender, token: Tempo.addressLookup.pathUsd },
+  ])
+  expect(error).toHaveBeenCalledWith(
+    'Claimable account holds more than its tips, which stays there:',
+    claimable.id,
+  )
+  await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
+  await expect(getBalance(claimable.account_address, Tempo.addressLookup.alphaUsd)).resolves.toBe(
+    5_000n,
+  )
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['refunded_at', 'sweep_started_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ refunded_at: expect.any(String), sweep_started_at: null, swept_at: null })
+}, 60_000) // 60 seconds
+
+test('forwards a token sent to a claimable account without a tip with its tips', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await sendAlphaUsd(claimable.account_address)
+  await expireClaimableAccount(claimable.id)
+  const wallet = Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address
+
+  const forwarded = await Claim.sweep(env, db, { id: claimable.id, kind: 'forward', to: wallet })
+
+  expect(forwarded?.transfers).toEqual([
+    { amount: 10_000n, to: wallet, token: Tempo.addressLookup.pathUsd },
+    { amount: 5_000n, to: wallet, token: Tempo.addressLookup.alphaUsd },
+  ])
+  await expect(getBalance(wallet)).resolves.toBe(10_000n)
+  await expect(getBalance(wallet, Tempo.addressLookup.alphaUsd)).resolves.toBe(5_000n)
+  await expect(getBalance(claimable.account_address, Tempo.addressLookup.alphaUsd)).resolves.toBe(
+    0n,
+  )
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select('swept_at')
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ swept_at: expect.any(String) })
+}, 60_000) // 60 seconds
+
 test('reopens an account whose balance is less than its tips', async () => {
   await connectSender()
   const recipientProviderUserId = `U${Nanoid.generate()}`
@@ -1291,12 +1353,23 @@ async function expireClaimableAccount(id: string) {
     .execute()
 }
 
-async function getBalance(address: string) {
+async function getBalance(address: string, token: `0x${string}` = Tempo.addressLookup.pathUsd) {
   const balance = await Actions.token.getBalance(tempo, {
     account: address as `0x${string}`,
-    token: Tempo.addressLookup.pathUsd,
+    token,
   })
   return balance.amount
+}
+
+/** Sends a claimable account 5,000 of a token that no tip pays in. */
+async function sendAlphaUsd(address: string) {
+  await Actions.token.mintSync(tempo, {
+    account: Account.fromSecp256k1(env.FEE_PAYER_PRIVATE_KEY_TESTNET),
+    amount: 5_000n,
+    feeToken: Tempo.addressLookup.pathUsd,
+    to: address as `0x${string}`,
+    token: Tempo.addressLookup.alphaUsd,
+  })
 }
 
 /** Returns the claimable account that a member's tips land in, the newest open one. */
