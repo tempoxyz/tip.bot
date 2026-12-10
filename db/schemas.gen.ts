@@ -53,6 +53,7 @@ export const account_link_token = z.object({
 export const claimable_account = z.object({
   account_id: z.string(),
   chain_id: z.number(),
+  claim_started_at: z.string().nullable(),
   claimed_at: z.string().nullable(),
   config: z.string(),
   created_at: z.string(),

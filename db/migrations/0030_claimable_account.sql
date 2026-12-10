@@ -12,7 +12,9 @@
 -- to send. A refund that leaves funds from no tip in the account sets `refunded_at` and reopens it,
 -- so its member can still claim it or forward it, and the cron refunds it again only for a newer tip.
 -- The cron tries an account again no sooner than 10 minutes since `sweep_attempted_at`, so accounts
--- it cannot sweep yet don't hold up the rest.
+-- it cannot sweep yet don't hold up the rest. A claim reserves an account before Tipbot's key signs
+-- it over, setting `claim_started_at`, which no sweep's lease takes for 5 minutes, and only an
+-- account no sweep has leased.
 CREATE TABLE "claimable_account" (
   "id" TEXT PRIMARY KEY NOT NULL,
   "provider_identity_id" TEXT NOT NULL REFERENCES "provider_identity" ("id") ON DELETE CASCADE,
@@ -22,6 +24,7 @@ CREATE TABLE "claimable_account" (
   "key_address" TEXT NOT NULL,
   "key_ciphertext" TEXT NOT NULL,
   "claimed_at" TEXT,
+  "claim_started_at" TEXT,
   "expires_at" TEXT NOT NULL,
   "tipped_at" TEXT NOT NULL,
   "sweep_attempted_at" TEXT,

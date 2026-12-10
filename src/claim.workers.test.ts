@@ -982,6 +982,84 @@ test('forwards a token sent to a claimable account without a tip with its tips',
   ).resolves.toEqual({ swept_at: expect.any(String) })
 }, 60_000) // 60 seconds
 
+test('refuses a claim of an account that a sweep leased while the claim polled', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  // A refund leases the account while Tempo ID answers the claim's poll.
+  const tempoId = mockTempoId({
+    async onPoll() {
+      await db
+        .updateTable('claimable_account')
+        .set({ sweep_kind: 'refund', sweep_started_at: new Date().toISOString() })
+        .where('id', '=', claimable.id)
+        .execute()
+    },
+    owner: Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address,
+  })
+  const { token } = await createLink(claimable.member_id)
+  await client.api.account.link[':token'].start.$get({ param: { token } })
+
+  const claim = await client.api.account.link[':token'].claim.$post({ param: { token } })
+
+  expect(claim.status).toBe(400)
+  await expect(claim.json()).resolves.toEqual({
+    message: 'This account is closing, so it can no longer be claimed.',
+    ok: false,
+  })
+  expect(tempoId.polls()).toBe(1)
+  // Tipbot's key signed nothing, so the account keeps its configuration.
+  expect(
+    BigInt(
+      await Actions.accounts.getConfigCommitment(tempo, {
+        account: claimable.account_address as `0x${string}`,
+      }),
+    ),
+  ).toBe(0n)
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['claim_started_at', 'claimed_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ claim_started_at: null, claimed_at: null })
+}, 30_000) // 30 seconds
+
+test('holds a sweep while a claim reserves its account', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await expireClaimableAccount(claimable.id)
+  const reserve = (at: Date) =>
+    db
+      .updateTable('claimable_account')
+      .set({ claim_started_at: at.toISOString() })
+      .where('id', '=', claimable.id)
+      .execute()
+  await reserve(new Date())
+
+  const held = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(held).toBeUndefined()
+  await expect(getBalance(claimable.account_address)).resolves.toBe(10_000n)
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['sweep_started_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ sweep_started_at: null, swept_at: null })
+
+  // A claim cut off frees the account once its reservation ends.
+  await reserve(new Date(Date.now() - Claim.claimLeaseMs))
+  const refunded = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(refunded?.transactionHash).toMatch(/^0x[0-9a-f]{64}$/)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
+}, 60_000) // 60 seconds
+
 test('reopens an account whose balance is less than its tips', async () => {
   await connectSender()
   const recipientProviderUserId = `U${Nanoid.generate()}`
@@ -1205,8 +1283,9 @@ function mockTempoId(options: TempoIdOptions) {
         verification_uri_complete: verificationUri,
       })
     }),
-    mswHttp.post(new URL('/oauth2/token', env.TEMPO_ID_URL).toString(), () => {
+    mswHttp.post(new URL('/oauth2/token', env.TEMPO_ID_URL).toString(), async () => {
       polls++
+      await options.onPoll?.()
       if (options.slowDown) return HttpResponse.json({ error: 'slow_down' }, { status: 400 })
       if (options.error) return HttpResponse.json({ error: options.error }, { status: 400 })
       if (landed) return HttpResponse.json({ access_token: 'access-token', token_type: 'Bearer' })
@@ -1242,7 +1321,12 @@ function mockTempoId(options: TempoIdOptions) {
   return { claims, getPending: () => pending, land, polls: () => polls, verificationUri }
 }
 
-type TempoIdOptions = { error?: string; owner: `0x${string}`; slowDown?: boolean }
+type TempoIdOptions = {
+  error?: string
+  onPoll?: () => Promise<void>
+  owner: `0x${string}`
+  slowDown?: boolean
+}
 
 type Claim = {
   access_key: {

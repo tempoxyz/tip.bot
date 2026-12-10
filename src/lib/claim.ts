@@ -30,6 +30,12 @@ const tipLandingMs = 10 * 60 * 1000 // 10 minutes
 export const sweepLeaseMs = 5 * 60 * 1000 // 5 minutes
 
 /**
+ * How long a claim holds its account against sweeps once Tipbot's key signs it over, longer than
+ * the claim's transaction can take to land.
+ */
+export const claimLeaseMs = 5 * 60 * 1000 // 5 minutes
+
+/**
  * How many tips one refund transaction pays back: Tempo takes at most 32 calls in a transaction,
  * and D1 binds at most 100 parameters in a query, such as the one that marks a refund's tips. A
  * refund of more tips pays the rest in the next tries.
@@ -532,6 +538,13 @@ export async function sweep(
       eb.or([
         eb('sweep_started_at', 'is', null),
         eb('sweep_started_at', '<=', new Date(now.getTime() - sweepLeaseMs).toISOString()),
+      ]),
+    )
+    // A claim signing the account over to its member holds it, so no sweep empties it under them.
+    .where((eb) =>
+      eb.or([
+        eb('claim_started_at', 'is', null),
+        eb('claim_started_at', '<=', new Date(now.getTime() - claimLeaseMs).toISOString()),
       ]),
     )
     .$if(input.kind === 'refund', (qb) => qb.where('expires_at', '<=', now.toISOString()))
