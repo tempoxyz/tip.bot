@@ -1598,6 +1598,19 @@ async function linkAccount(
             .where('account_id', '!=', account.id)
             .where('claimed_at', 'is', null)
             .where('swept_at', 'is', null)
+            // A wallet that is a claimed account is the member's only on the chain it was claimed
+            // on, so accounts on other chains wait for their refund instead.
+            .where((eb) =>
+              eb.not(
+                eb.exists(
+                  eb
+                    .selectFrom('claimable_account as claimed')
+                    .select('claimed.id')
+                    .where('claimed.account_id', '=', account.id)
+                    .whereRef('claimed.chain_id', '!=', 'claimable_account.chain_id'),
+                ),
+              ),
+            )
             .execute()
           for (const claimable of claimables)
             await Claim.sweep(c.env, c.var.db, {

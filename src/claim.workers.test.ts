@@ -875,6 +875,65 @@ test('sends no tip to an account a member claimed on another chain', async () =>
   await expect(getBalance(next.account_address)).resolves.toBe(10_000n)
 }, 30_000) // 30 seconds
 
+test('forwards no account to a wallet its member claimed on another chain', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  // The member claimed an account on another chain, which they now connect as their wallet.
+  const root = Account.fromSecp256k1(Secp256k1.randomPrivateKey())
+  const wallet = await factory.account.insert({ address: root.address })
+  const { id: _, ...row } = await db
+    .selectFrom('claimable_account')
+    .selectAll()
+    .where('id', '=', claimable.id)
+    .executeTakeFirstOrThrow()
+  await db
+    .insertInto('claimable_account')
+    .values({
+      ...row,
+      account_id: wallet.id,
+      chain_id: Tempo.chainLookup.testnet,
+      claimed_at: new Date().toISOString(),
+      id: Nanoid.generate(),
+    })
+    .execute()
+  await db
+    .updateTable('claimable_account')
+    .set({ tipped_at: new Date(Date.now() - Claim.tipGraceMs).toISOString() })
+    .where('id', '=', claimable.id)
+    .execute()
+  const { link, token } = await createLink(claimable.member_id)
+  executionCtx.waitUntil.mockClear()
+
+  const response = await client.api.account.link[':token'].$post({
+    json: {
+      address: root.address,
+      keyAuthorization: await AccountLink.signKeyAuthorization(root, {
+        accessKeyAddress: link.access_key_address,
+        chainId: Tempo.chainLookup.localnet,
+        expiresAt: link.access_key_expires_at,
+        tokenAddress: Tempo.addressLookup.pathUsd,
+      }),
+    },
+    param: { token },
+  })
+  await Promise.all(executionCtx.waitUntil.mock.calls.map(([promise]) => promise))
+  await sweepClaimableAccounts(env)
+
+  expect(response.status).toBe(200)
+  await expect(getConnectedAccountId(claimable.member_id)).resolves.toBe(wallet.id)
+  await expect(getBalance(root.address)).resolves.toBe(0n)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(10_000n)
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['sweep_started_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ sweep_started_at: null, swept_at: null })
+}, 30_000) // 30 seconds
+
 /**
  * Mocks Tempo ID's claim: a device code for the claim, a pending claim until the owner signs it,
  * and a submit that lands the claim's transaction on the local node.

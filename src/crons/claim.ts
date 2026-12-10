@@ -18,13 +18,21 @@ export async function sweepClaimableAccounts(env: Env, _ctx?: ExecutionContext) 
       'provider_identity.id',
       'claimable_account.provider_identity_id',
     )
-    // The member's wallet, unless it is a claimed account, which takes another chain's tips only
-    // through that account's own claim.
+    // The member's wallet, unless it is an account claimed on another chain, which is theirs only
+    // on that chain.
     .leftJoin('account', (join) =>
       join
         .onRef('account.id', '=', 'provider_identity.account_id')
-        .on('account.id', 'not in', (eb) =>
-          eb.selectFrom('claimable_account as claimed').select('claimed.account_id'),
+        .on((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom('claimable_account as claimed')
+                .select('claimed.id')
+                .whereRef('claimed.account_id', '=', 'account.id')
+                .whereRef('claimed.chain_id', '!=', 'claimable_account.chain_id'),
+            ),
+          ),
         ),
     )
     .select(['account.address as connected_address', 'claimable_account.id'])
