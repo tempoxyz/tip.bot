@@ -295,9 +295,9 @@ export const api = new Hono<AppEnv>()
         })
         const submitted = await Claim.submit(c.env, {
           id: poll.claim.id,
-          signature: Claim.sign(
+          signatures: Claim.sign(
             await AccessKey.decrypt(c.env, claimable.key_ciphertext),
-            verified.digest,
+            verified.digests,
           ),
         })
         // Tempo ID prepares a new claim on the next poll.

@@ -129,8 +129,16 @@ export function getClaim(
   }
 }
 
-/** A claim that Tempo ID prepared: its transaction, unsigned, and the digest the owner signs. */
-export type Pending = { digest: Hex.Hex; expires_at: string; id: string; transaction: Hex.Hex }
+/**
+ * A claim that Tempo ID prepared: its transaction, unsigned, and the digests the owner signs: the
+ * transaction's, and the key authorization's when Tempo ID asks for one.
+ */
+export type Pending = {
+  digests: { key_authorization?: Hex.Hex | undefined; transaction: Hex.Hex }
+  expires_at: string
+  id: string
+  transaction: Hex.Hex
+}
 
 /**
  * Checks that the claim's transaction does what the claim asks, and nothing else, and returns the
@@ -141,7 +149,7 @@ export type Pending = { digest: Hex.Hex; expires_at: string; id: string; transac
 export function verify(input: {
   config: AccountConfig.Config
   keyAddress: string
-  pending: Pick<Pending, 'digest' | 'transaction'>
+  pending: Pick<Pending, 'digests' | 'transaction'>
   permissions: ReturnType<typeof TempoId.permissions>
 }) {
   const account = AccountConfig.getAddress(input.config)
@@ -233,14 +241,38 @@ export function verify(input: {
     config: input.config,
     payload: TxEnvelopeTempo.getSignPayload(transaction),
   })
-  if (digest !== input.pending.digest.toLowerCase())
+  if (digest !== input.pending.digests.transaction.toLowerCase())
     throw new Error('Claim digest does not match its transaction.')
-  return { digest, owner: Address.checksum(owner.owner) }
+
+  // Tipbot signs a key authorization only for its own key with Tipbot's permissions, as the account
+  // signs it, or as its owner signs for the account.
+  const keyAuthorization = input.pending.digests.key_authorization?.toLowerCase()
+  if (keyAuthorization) {
+    const payload = KeyAuthorization.getSignPayload(
+      getAuthorization({ account, keyAddress, permissions: input.permissions }),
+    )
+    const expected = [
+      payload,
+      AccountConfig.getSignPayload({ account, config: input.config, payload }),
+    ]
+    if (!expected.includes(keyAuthorization as Hex.Hex))
+      throw new Error('Claim key authorization does not match Tipbot policy.')
+  }
+  return {
+    digests: { keyAuthorization: keyAuthorization as Hex.Hex | undefined, transaction: digest },
+    owner: Address.checksum(owner.owner),
+  }
 }
 
-/** Signs a verified claim digest with the owner's key: a raw secp256k1 signature. */
-export function sign(privateKey: Hex.Hex, digest: Hex.Hex) {
-  return Signature.toHex(Secp256k1.sign({ payload: digest, privateKey }))
+/** Signs the verified digests of a claim with the owner's key: raw secp256k1 signatures. */
+export function sign(privateKey: Hex.Hex, digests: ReturnType<typeof verify>['digests']) {
+  const signDigest = (payload: Hex.Hex) => Signature.toHex(Secp256k1.sign({ payload, privateKey }))
+  return {
+    ...(digests.keyAuthorization
+      ? { key_authorization: signDigest(digests.keyAuthorization) }
+      : {}),
+    transaction: signDigest(digests.transaction),
+  }
 }
 
 /**
@@ -324,10 +356,10 @@ export async function pollDeviceCode(
  */
 export async function submit(
   env: Pick<Env, 'TEMPO_ID_URL'>,
-  input: { id: string; signature: Hex.Hex },
+  input: { id: string; signatures: ReturnType<typeof sign> },
 ): Promise<{ status: 'claimed'; transactionHash: string } | { status: 'expired' }> {
   const response = await fetch(new URL('/v1/account/claim', env.TEMPO_ID_URL), {
-    body: JSON.stringify({ id: input.id, signature: input.signature }),
+    body: JSON.stringify({ id: input.id, signatures: input.signatures }),
     headers: { 'content-type': 'application/json' },
     method: 'POST',
   })
@@ -382,15 +414,11 @@ export function getKeyAuthorization(input: {
   permissions: ReturnType<typeof TempoId.permissions>
   privateKey: Hex.Hex
 }) {
-  const authorization = KeyAuthorization.from({
+  const authorization = getAuthorization({
     account: input.account,
-    address: Address.fromPublicKey(Secp256k1.getPublicKey({ privateKey: input.privateKey })),
-    chainId: BigInt(input.permissions.chainId),
-    expiry: input.permissions.expiry,
-    limits: input.permissions.limits,
-    scopes: input.permissions.scopes,
-    type: 'secp256k1',
-  } as never)
+    keyAddress: Address.fromPublicKey(Secp256k1.getPublicKey({ privateKey: input.privateKey })),
+    permissions: input.permissions,
+  })
   return KeyAuthorization.toRpc(
     KeyAuthorization.from(authorization, {
       signature: Secp256k1.sign({
@@ -399,6 +427,23 @@ export function getKeyAuthorization(input: {
       }),
     }) as KeyAuthorization.Signed,
   )
+}
+
+/** The key authorization of Tipbot's key on a claimed account, with Tipbot's permissions. */
+function getAuthorization(input: {
+  account: Address.Address
+  keyAddress: Address.Address
+  permissions: ReturnType<typeof TempoId.permissions>
+}) {
+  return KeyAuthorization.from({
+    account: input.account,
+    address: input.keyAddress,
+    chainId: BigInt(input.permissions.chainId),
+    expiry: input.permissions.expiry,
+    limits: input.permissions.limits,
+    scopes: input.permissions.scopes,
+    type: 'secp256k1',
+  } as never)
 }
 
 function getHeaders(env: Pick<Env, 'TEMPO_ID_CLIENT_ID' | 'TEMPO_ID_CLIENT_SECRET'>) {

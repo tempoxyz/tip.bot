@@ -62,18 +62,71 @@ test('verifies a claim transaction and signs its digest', () => {
   const pending = ClaimTest.createPending({ calls, chainId: Tempo.chainLookup.localnet, config })
 
   const verified = Claim.verify({ config, keyAddress: key.address, pending, permissions })
-  const signature = Claim.sign(key.privateKey, verified.digest)
+  const signatures = Claim.sign(key.privateKey, verified.digests)
 
-  expect(verified).toEqual({ digest: pending.digest, owner: Address.checksum(owner) })
-  expect(Hex.size(signature)).toBe(65)
+  expect(verified).toEqual({
+    digests: { keyAuthorization: undefined, transaction: pending.digests.transaction },
+    owner: Address.checksum(owner),
+  })
+  expect(Object.keys(signatures)).toEqual(['transaction'])
+  expect(Hex.size(signatures.transaction)).toBe(65)
   expect(
     Address.checksum(
       Secp256k1.recoverAddress({
-        payload: verified.digest,
-        signature: Signature.fromHex(signature),
+        payload: verified.digests.transaction,
+        signature: Signature.fromHex(signatures.transaction),
       }),
     ),
   ).toBe(key.address)
+})
+
+test('signs the key authorization of a claim for its own key', () => {
+  const account = AccountConfig.getAddress(config)
+  const payload = KeyAuthorization.getSignPayload(
+    KeyAuthorization.from({
+      account,
+      address: key.address,
+      chainId: BigInt(permissions.chainId),
+      expiry: permissions.expiry,
+      limits: permissions.limits,
+      scopes: permissions.scopes,
+      type: 'secp256k1',
+    } as never),
+  )
+  const wrapped = AccountConfig.getSignPayload({ account, config, payload })
+
+  for (const keyAuthorization of [payload, wrapped]) {
+    const pending = ClaimTest.createPending({
+      calls,
+      chainId: Tempo.chainLookup.localnet,
+      config,
+      keyAuthorization,
+    })
+    const verified = Claim.verify({ config, keyAddress: key.address, pending, permissions })
+    const signatures = Claim.sign(key.privateKey, verified.digests)
+
+    expect(
+      Address.checksum(
+        Secp256k1.recoverAddress({
+          payload: keyAuthorization,
+          signature: Signature.fromHex(signatures.key_authorization!),
+        }),
+      ),
+    ).toBe(key.address)
+  }
+  expect(() =>
+    Claim.verify({
+      config,
+      keyAddress: key.address,
+      pending: ClaimTest.createPending({
+        calls,
+        chainId: Tempo.chainLookup.localnet,
+        config,
+        keyAuthorization: Hex.random(32),
+      }),
+      permissions,
+    }),
+  ).toThrow('Claim key authorization does not match Tipbot policy.')
 })
 
 test('refuses claim transactions that do more than the claim', () => {
@@ -136,7 +189,7 @@ test('refuses claim transactions that do more than the claim', () => {
       message: 'Claim digest does not match its transaction.',
       pending: {
         ...ClaimTest.createPending({ calls, chainId: Tempo.chainLookup.localnet, config }),
-        digest: Hex.random(32),
+        digests: { transaction: Hex.random(32) },
       },
     },
   ]

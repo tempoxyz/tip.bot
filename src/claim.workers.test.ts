@@ -231,14 +231,17 @@ function mockTempoId(options: { error?: string; owner: `0x${string}` }) {
     mswHttp.post(new URL('/oauth2/token', env.TEMPO_ID_URL).toString(), () => {
       if (options.error) return HttpResponse.json({ error: options.error }, { status: 400 })
       if (landed) return HttpResponse.json({ access_token: 'access-token', token_type: 'Bearer' })
-      const { digest, expires_at, id, transaction } = pending!
+      const { digests, expires_at, id, transaction } = pending!
       return HttpResponse.json(
-        { claim: { digest, expires_at, id, transaction }, error: 'claim_pending' },
+        { claim: { digests, expires_at, id, transaction }, error: 'claim_pending' },
         { status: 400 },
       )
     }),
     mswHttp.post(new URL('/v1/account/claim', env.TEMPO_ID_URL).toString(), async ({ request }) => {
-      const body = (await request.json()) as { id: string; signature: `0x${string}` }
+      const body = (await request.json()) as {
+        id: string
+        signatures: { key_authorization?: `0x${string}`; transaction: `0x${string}` }
+      }
       if (!pending || body.id !== pending.id)
         return HttpResponse.json({ error: 'claim_expired' }, { status: 410 })
       const receipt = await sendRawTransactionSync(tempo, {
@@ -246,7 +249,7 @@ function mockTempoId(options: { error?: string; owner: `0x${string}` }) {
           signature: SignatureEnvelope.from({
             account: pending.account,
             config: pending.config,
-            signatures: [SignatureEnvelope.from(Signature.fromHex(body.signature))],
+            signatures: [SignatureEnvelope.from(Signature.fromHex(body.signatures.transaction))],
           }),
         }),
       })
@@ -256,7 +259,6 @@ function mockTempoId(options: { error?: string; owner: `0x${string}` }) {
       return HttpResponse.json({
         access_key: null,
         account: pending.account,
-        chain_id: Tempo.chainLookup.localnet,
         transaction_hash: receipt.transactionHash,
       })
     }),
