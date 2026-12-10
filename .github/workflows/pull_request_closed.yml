@@ -1,0 +1,34 @@
+name: Pull Request Closed
+
+# Marks a pull request that closed or turned into a draft, with no secrets and
+# no checkout. When it succeeds, preview_destroy.yml runs main's code on
+# `workflow_run` and deletes the preview. GitHub blocks `pull_request_target`
+# in public repositories by default, so this replaces it. GitHub starts no
+# `pull_request` run for a pull request with merge conflicts, so the daily
+# sweep deletes those previews instead.
+# preview_destroy.yml reads the pull request number from the run's title.
+run-name: 'Pull Request Closed #${{ github.event.pull_request.number }}'
+
+on:
+  pull_request:
+    types: [closed, converted_to_draft]
+
+permissions: {}
+
+jobs:
+  closed:
+    name: Closed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # secure-runner requests an OIDC token for its egress policy.
+    permissions:
+      id-token: write
+    steps:
+      - name: Secure runner
+        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+
+      - name: Record pull request
+        env:
+          ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: echo "Pull request ${PR_NUMBER} ${ACTION}."
