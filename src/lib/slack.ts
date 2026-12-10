@@ -231,7 +231,7 @@ export function formatTokenAmount(
   return `${formatCurrencyAmount(input.amount, input.currency)} ${input.symbol}`
 }
 
-/** Formats a reaction tip amount in its emoji's currency, such as `€0.01` for `:tipbot_eur:`. */
+/** Formats a reaction tip amount in its emoji's currency, such as `€0.01` for `:euro:`. */
 export function formatReactionTipAmount(
   workspace: { chain_id: number; default_token_address: string | null },
   config: { amount: number; emoji: string },

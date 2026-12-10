@@ -116,7 +116,7 @@ export function getTokenAddress(
   const address = Address.validate(value) ? Address.checksum(value) : null
   if (address && isAllowedToken(chainId, address)) return address
 
-  // Currency emoji, such as `:tipbot_eur:` or `:euro:`, pick their currency's token.
+  // Banknote emoji, such as `:euro:`, pick their currency's token.
   const emoji = value.match(/^:([a-z0-9_+-]+):(?::skin-tone-[2-6]:)?$/i)?.[1]?.toLowerCase()
   if (emoji) return getCurrencyEmojiTokenAddress(chainId, emoji, defaultTokenAddress)
 
@@ -153,11 +153,12 @@ export function getAccessKeyFeeLimit(chainId: number, tokenAddress: string, peri
 }
 
 /**
- * Returns the token a currency emoji tips in on a chain: the banknotes (`:dollar:`, `:euro:`,
- * `:pound:`) and Tipbot's own (`:tipbot_usd:`, `:tipbot_eur:`, `:tipbot_gbp:`). Dollars tip in
- * the workspace's default token when it is a dollar token, and otherwise in the chain default,
- * OUSD on mainnet and testnet. Returns null for other emoji, and for currencies with no allowed
- * token on the chain, such as euros on testnet.
+ * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`) tips in on a chain.
+ * Dollars tip in the workspace's default token when it is a dollar token, and otherwise in the
+ * chain default, OUSD on mainnet and testnet. The retired `:tipbot_usd:`, `:tipbot_eur:` and
+ * `:tipbot_gbp:` still count, so saved reaction amounts and old messages keep their currency.
+ * Returns null for other emoji, and for currencies with no allowed token on the chain, such as
+ * euros on testnet.
  */
 export function getCurrencyEmojiTokenAddress(
   chainId: number,
