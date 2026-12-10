@@ -851,6 +851,75 @@ test('refunds each tip once and keeps the rest of a claimable account for its me
   await expect(getRow()).resolves.toMatchObject({ swept_at: expect.any(String) })
 }, 60_000) // 60 seconds
 
+test('refunds the tips of a claimable account in batches', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  // More tips than one refund pays, each of 1,000, which a payment funds with more besides.
+  const { id: _, ...tip } = await db
+    .selectFrom('tip')
+    .selectAll()
+    .where('recipient_id', '=', claimable.account_id)
+    .executeTakeFirstOrThrow()
+  const count = 2 * Claim.refundBatchSize + 19
+  // One row at a time, within D1's bound parameters per query.
+  for (let index = 0; index < count; index++)
+    await db
+      .insertInto('tip')
+      .values({ ...tip, amount: 1_000, id: Nanoid.generate(), idempotency_key: Nanoid.generate() })
+      .execute()
+  await fundClaimableAccount(claimable.account_address)
+  await expireClaimableAccount(claimable.id)
+  const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
+  const before = await getBalance(sender)
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const getRow = () =>
+    db
+      .selectFrom('claimable_account')
+      .select(['refunded_at', 'sweep_attempted_at', 'sweep_started_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow()
+  const getRefunded = async () =>
+    (
+      await db
+        .selectFrom('tip')
+        .select('id')
+        .where('recipient_id', '=', claimable.account_id)
+        .where('refunded_at', 'is not', null)
+        .execute()
+    ).length
+
+  const first = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(first?.transfers).toHaveLength(Claim.refundBatchSize)
+  await expect(getRefunded()).resolves.toBe(Claim.refundBatchSize)
+  // The account reopens for the cron's next run, which refunds the next batch.
+  await expect(getRow()).resolves.toEqual({
+    refunded_at: null,
+    sweep_attempted_at: null,
+    sweep_started_at: null,
+    swept_at: null,
+  })
+  await sweepClaimableAccounts(env)
+  await expect(getRefunded()).resolves.toBe(2 * Claim.refundBatchSize)
+
+  const last = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(last?.transfers).toHaveLength(count + 1 - 2 * Claim.refundBatchSize)
+  await expect(getRefunded()).resolves.toBe(count + 1)
+  await expect(getBalance(sender)).resolves.toBe(before + 10_000n + BigInt(count) * 1_000n)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(
+    parseUnits('10', 6) - BigInt(count) * 1_000n,
+  )
+  await expect(getRow()).resolves.toMatchObject({ refunded_at: expect.any(String), swept_at: null })
+  await expect(Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })).resolves.toEqual({
+    kind: 'refund',
+    transactionHash: null,
+    transfers: [],
+  })
+}, 120_000) // 120 seconds
+
 test('reopens an account whose balance is less than its tips', async () => {
   await connectSender()
   const recipientProviderUserId = `U${Nanoid.generate()}`
