@@ -38,6 +38,9 @@ test('checks allowed tokens by chain', () => {
   expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.usdcE)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.usdt0)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.alphaUsd)).toBe(false)
+  expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.eurcE)).toBe(true)
+  expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.gbpa)).toBe(true)
+  expect(Tempo.isAllowedToken(Tempo.chainLookup.testnet, Tempo.addressLookup.eurcE)).toBe(false)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.testnet, Tempo.addressLookup.ousd)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.localnet, Tempo.addressLookup.ousd)).toBe(false)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.testnet, Tempo.addressLookup.pathUsd)).toBe(true)
@@ -70,6 +73,31 @@ test('resolves supported token aliases', () => {
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'USDT')).toBe(Tempo.addressLookup.usdt0)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.testnet, 'beta')).toBe(Tempo.addressLookup.betaUsd)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'beta')).toBe(null)
+})
+
+test('resolves currency emoji to their currency tokens', () => {
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_eur:')).toBe(
+    Tempo.addressLookup.eurcE,
+  )
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':euro:')).toBe(Tempo.addressLookup.eurcE)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':TIPBOT_GBP:')).toBe(
+    Tempo.addressLookup.gbpa,
+  )
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':pound:')).toBe(Tempo.addressLookup.gbpa)
+  // The dollar banknote tips the workspace's dollar token, and OUSD when the default is not one.
+  expect(
+    Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:', Tempo.addressLookup.usdcE),
+  ).toBe(Tempo.addressLookup.usdcE)
+  expect(
+    Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:', Tempo.addressLookup.eurcE),
+  ).toBe(Tempo.addressLookup.ousd)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_usd:')).toBe(
+    Tempo.addressLookup.ousd,
+  )
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'eur')).toBe(Tempo.addressLookup.eurcE)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.testnet, ':tipbot_eur:')).toBe(null)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':pizza:')).toBe(null)
+  expect(Tempo.getCurrencyEmojiTokenAddress(Tempo.chainLookup.mainnet, 'moneybag')).toBe(null)
 })
 
 test('formats Tempo token symbols and transaction links', () => {

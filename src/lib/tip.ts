@@ -759,10 +759,13 @@ export function parseTipText(value: string, options: { chainId?: number } = {}) 
     const afterToken = tokenRest.join(' ').trim()
     const memo = afterToken.match(/^for\s+([\s\S]+)$/i)
     if (Tempo.getTokenAddress(chainId, token) || isKnownToken) {
-      if (afterToken && !memo) return null
+      // A currency emoji reads as part of the sentence, so any text after it is the memo, as in
+      // `5 :dollar: thanks`. Token words still need `for`.
+      const isEmoji = token.startsWith(':')
+      if (afterToken && !memo && !isEmoji) return null
       return {
         amount,
-        memo: memo?.[1]?.trim() || null,
+        memo: memo?.[1]?.trim() || (isEmoji && afterToken) || null,
         ...(mention[2]?.trim() ? { recipientProviderLabel: mention[2].trim() } : {}),
         recipientProviderUserId: mention[1]!,
         token,
@@ -2059,10 +2062,26 @@ async function submitTipBatch(
         ],
         calls,
         chain: Tempo.getChain(input.workspace.chain_id),
-        // The sender pays fees in the tip's token, which they hold; the sponsored attempt overrides it.
-        feeToken: input.tokenAddress as Address.Address,
         keyAuthorization: input.authorizationUsedAt ? undefined : input.keyAuthorization,
         nonceKey: 'expiring' as const,
+      }
+      const sendAsSender = async () => {
+        const feeToken = (() => {
+          // Tempo takes fees only in dollar tokens and counts them against the access key's
+          // limits. The sender pays in the tip's token when it is one, and otherwise, as for a
+          // euro tip, in the dollar token of the key's fee allowance.
+          if (Tempo.getTokenMetadataFallback(input.tokenAddress).currency === 'USD')
+            return input.tokenAddress
+          const token = input.keyAuthorization.limits?.find(
+            (limit) => Tempo.getTokenMetadataFallback(limit.token).currency === 'USD',
+          )?.token
+          if (!token)
+            throw new Error(
+              'Fee sponsorship is unavailable, and your Tipbot connection cannot pay the network fee for this token. Reconnect Tipbot and try again.',
+            )
+          return token
+        })()
+        return await sendTransactionSync(client, { ...parameters, feeToken } as never)
       }
       const feePayer =
         input.workspace.chain_id === Tempo.chainLookup.localnet
@@ -2070,8 +2089,7 @@ async function submitTipBatch(
             ? privateKeyToAccount(feePayerPrivateKey)
             : null
           : true
-      if (!feePayer)
-        return [await sendTransactionSync(client, parameters as never), 'sender' as const] as const
+      if (!feePayer) return [await sendAsSender(), 'sender' as const] as const
 
       try {
         return [
@@ -2088,7 +2106,7 @@ async function submitTipBatch(
         if (!isInsufficientFundsError(error) && !isTempoSponsorError(error)) throw error
         // Logs why the sender pays, such as a relay rejection, which the tip message omits.
         console.warn('Tempo fee sponsor failed; sender pays the fee.', describeError(error))
-        return [await sendTransactionSync(client, parameters as never), 'sender' as const] as const
+        return [await sendAsSender(), 'sender' as const] as const
       }
     })()
     if (!receipt.transactionHash) throw new Error('Tempo transaction did not return a hash.')

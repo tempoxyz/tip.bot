@@ -1463,7 +1463,7 @@ describe('/api/chat/slack', () => {
     expect(viewText).toContain("You haven't connected an account yet")
     expect(viewText).toContain('`/tip connect`')
     expect(viewText).toContain('*Default amount* 5')
-    expect(viewText).toContain('*Tip reactions* :tip: (0.001)')
+    expect(viewText).toContain('*Tip reactions* :tip: ($0.001)')
     fetchSpy.mockRestore()
   })
 

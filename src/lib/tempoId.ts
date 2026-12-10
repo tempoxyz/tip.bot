@@ -65,7 +65,12 @@ export function permissions(input: {
   return {
     chainId: input.chainId,
     expiry: Math.floor(new Date(input.expiresAt).getTime() / 1000),
-    limits: [{ limit: input.limit, period: input.periodSeconds, token }],
+    limits: [
+      { limit: input.limit, period: input.periodSeconds, token },
+      ...[Tempo.getAccessKeyFeeLimit(input.chainId, token, input.periodSeconds)].filter(
+        (limit) => limit !== undefined,
+      ),
+    ],
     // Named scopes replace the defaults, which also allow the MPP channel reserve.
     scopes: ['transfer(address,uint256)', 'transferWithMemo(address,uint256,bytes32)'].map(
       (signature) => ({

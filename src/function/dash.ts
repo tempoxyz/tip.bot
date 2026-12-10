@@ -4,7 +4,7 @@ import { env } from 'cloudflare:workers'
 import { sql } from 'kysely'
 import * as z from 'zod/mini'
 import * as Chat from '#/chat.ts'
-import { formatAmount, formatCurrencyAmount } from '#/lib/format.ts'
+import { formatCurrencyAmount } from '#/lib/format.ts'
 import * as Slack from '#/lib/slack.ts'
 import * as Tempo from '#/lib/tempo.ts'
 import * as TempoId from '#/lib/tempoId.ts'
@@ -79,23 +79,27 @@ async function loadDashboardData(request: Request) {
     db
       .selectFrom('tip')
       .select([
+        'token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
-        sql<number>`count("tip"."id")`.as('tips'),
+        sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('recipient_id', '=', account.id)
       .where('chain_id', '=', Tempo.chainLookup.mainnet)
       .where('confirmed_at', 'is not', null)
-      .executeTakeFirstOrThrow(),
+      .groupBy('token_address')
+      .execute(),
     db
       .selectFrom('tip')
       .select([
+        'token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
-        sql<number>`count("tip"."id")`.as('tips'),
+        sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('sender_id', '=', account.id)
       .where('chain_id', '=', Tempo.chainLookup.mainnet)
       .where('confirmed_at', 'is not', null)
-      .executeTakeFirstOrThrow(),
+      .groupBy('token_address')
+      .execute(),
     db
       .selectFrom('access_key')
       .select('chain_id')
@@ -217,12 +221,12 @@ async function loadDashboardData(request: Request) {
     ok: true as const,
     stats: {
       received: {
-        amount: formatCurrencyAmount(formatAmount(Number(receivedStats.amount)), 'USD'),
-        tips: Number(receivedStats.tips),
+        amount: Slack.formatCurrencyTotals(receivedStats),
+        tips: Slack.tipCount(receivedStats),
       },
       sent: {
-        amount: formatCurrencyAmount(formatAmount(Number(sentStats.amount)), 'USD'),
-        tips: Number(sentStats.tips),
+        amount: Slack.formatCurrencyTotals(sentStats),
+        tips: Slack.tipCount(sentStats),
       },
     },
     walletAddress: account.address,
