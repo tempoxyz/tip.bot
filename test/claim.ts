@@ -53,13 +53,12 @@ export function getCalls(input: {
   ]
 }
 
-/** Returns a pending claim: the unsigned transaction of `calls`, and the digests its owner signs. */
+/** Returns a pending claim: the unsigned transaction of `calls`, and the digest its owner signs. */
 export function createPending(input: {
   calls: readonly Call[]
   chainId: number
   config: AccountConfig.Config
   gas?: bigint | undefined
-  keyAuthorization?: `0x${string}` | undefined
   maxFeePerGas?: bigint | undefined
   nonce?: bigint | undefined
 }) {
@@ -74,14 +73,11 @@ export function createPending(input: {
     nonceKey: 0n,
   })
   return {
-    digests: {
-      ...(input.keyAuthorization ? { key_authorization: input.keyAuthorization } : {}),
-      transaction: AccountConfig.getSignPayload({
-        account: AccountConfig.getAddress(input.config),
-        config: input.config,
-        payload: TxEnvelopeTempo.getSignPayload(envelope),
-      }),
-    },
+    digest: AccountConfig.getSignPayload({
+      account: AccountConfig.getAddress(input.config),
+      config: input.config,
+      payload: TxEnvelopeTempo.getSignPayload(envelope),
+    }),
     envelope,
     expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(), // 5 minutes
     id: crypto.randomUUID(),
