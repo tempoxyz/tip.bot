@@ -32,6 +32,9 @@ export const account_link_token = z.object({
   access_key_public_key: z.string(),
   account_id: z.string().nullable(),
   channel_provider_id: z.string().nullable(),
+  claim_device_code_ciphertext: z.string().nullable(),
+  claim_expires_at: z.string().nullable(),
+  claim_verification_uri: z.string().nullable(),
   created_at: z.string(),
   expires_at: z.string(),
   id: z.string(),
@@ -42,6 +45,19 @@ export const account_link_token = z.object({
   provider_channel_id: z.string().nullable(),
   token_hash: z.string(),
   used_at: z.string().nullable(),
+})
+
+export const claimable_account = z.object({
+  account_id: z.string(),
+  chain_id: z.number(),
+  claimed_at: z.string().nullable(),
+  config: z.string(),
+  created_at: z.string(),
+  id: z.string(),
+  key_address: z.string(),
+  key_ciphertext: z.string(),
+  provider_identity_id: z.string(),
+  updated_at: z.string(),
 })
 
 export const member = z.object({
@@ -354,6 +370,7 @@ export const db = {
   access_key: access_key,
   account: account,
   account_link_token: account_link_token,
+  claimable_account: claimable_account,
   member: member,
   pending_tip: pending_tip,
   provider_identity: provider_identity,

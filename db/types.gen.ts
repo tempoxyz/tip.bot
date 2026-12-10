@@ -6,6 +6,7 @@ export interface DB {
   access_key: access_key
   account: account
   account_link_token: account_link_token
+  claimable_account: claimable_account
   member: member
   pending_tip: pending_tip
   provider_identity: provider_identity
@@ -58,6 +59,9 @@ type account_link_token = {
   access_key_public_key: string
   account_id: string | null
   channel_provider_id: string | null
+  claim_device_code_ciphertext: string | null
+  claim_expires_at: string | null
+  claim_verification_uri: string | null
   created_at: k.Generated<string>
   expires_at: string
   id: string
@@ -68,6 +72,19 @@ type account_link_token = {
   provider_channel_id: string | null
   token_hash: string
   used_at: string | null
+}
+
+type claimable_account = {
+  account_id: string
+  chain_id: number
+  claimed_at: string | null
+  config: string
+  created_at: k.Generated<string>
+  id: string
+  key_address: string
+  key_ciphertext: string
+  provider_identity_id: string
+  updated_at: k.Generated<string>
 }
 
 type member = {
@@ -373,6 +390,7 @@ export declare namespace DB {
   type access_key = k.Selectable<DB['access_key']>
   type account = k.Selectable<DB['account']>
   type account_link_token = k.Selectable<DB['account_link_token']>
+  type claimable_account = k.Selectable<DB['claimable_account']>
   type member = k.Selectable<DB['member']>
   type pending_tip = k.Selectable<DB['pending_tip']>
   type provider_identity = k.Selectable<DB['provider_identity']>
@@ -398,6 +416,7 @@ export declare namespace DB {
     type access_key = k.Insertable<DB['access_key']>
     type account = k.Insertable<DB['account']>
     type account_link_token = k.Insertable<DB['account_link_token']>
+    type claimable_account = k.Insertable<DB['claimable_account']>
     type member = k.Insertable<DB['member']>
     type pending_tip = k.Insertable<DB['pending_tip']>
     type provider_identity = k.Insertable<DB['provider_identity']>
@@ -424,6 +443,7 @@ export declare namespace DB {
     type access_key = k.Selectable<DB['access_key']>
     type account = k.Selectable<DB['account']>
     type account_link_token = k.Selectable<DB['account_link_token']>
+    type claimable_account = k.Selectable<DB['claimable_account']>
     type member = k.Selectable<DB['member']>
     type pending_tip = k.Selectable<DB['pending_tip']>
     type provider_identity = k.Selectable<DB['provider_identity']>
@@ -450,6 +470,7 @@ export declare namespace DB {
     type access_key = k.Updateable<DB['access_key']>
     type account = k.Updateable<DB['account']>
     type account_link_token = k.Updateable<DB['account_link_token']>
+    type claimable_account = k.Updateable<DB['claimable_account']>
     type member = k.Updateable<DB['member']>
     type pending_tip = k.Updateable<DB['pending_tip']>
     type provider_identity = k.Updateable<DB['provider_identity']>

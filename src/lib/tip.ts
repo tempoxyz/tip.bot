@@ -1,5 +1,6 @@
 import * as AccessKey from '#/lib/accessKey.ts'
 import * as AccountLink from '#/lib/accountLink.ts'
+import * as Claim from '#/lib/claim.ts'
 import * as Confirmation from '#/lib/confirmation.ts'
 import * as DB from '#db/client.ts'
 import { replaceEmojiShortcodes } from '#/lib/emoji.ts'
@@ -32,6 +33,8 @@ export type TipResult =
   | {
       amount: string
       chainId: number
+      /** Whether the tip went to the recipient's claimable account. */
+      claimable?: boolean
       feePayer: 'sender' | 'sponsor'
       isDefaultToken: boolean
       memo: string | null
@@ -306,6 +309,54 @@ export async function handleTipRequest(
     return await createConfirmationRequired(env, input, executionWorkspace, amount, tokenAddress, {
       kind: trackedAccessKeyLimitExceeded ? 'onetime_payment' : undefined,
     })
+
+  if (
+    !recipient &&
+    Claim.isEnabled(env) &&
+    input.provider === 'slack' &&
+    input.source !== 'reaction'
+  ) {
+    // Tips to a member without a wallet land in a claimable account, which they claim on connect.
+    // Reaction tips still queue, since their aggregate messages count queued tips.
+    const member = await getOrCreatePendingRecipientMember(db, executionWorkspace, input.provider, {
+      recipientProviderLabel: input.recipientProviderLabel,
+      recipientProviderUserId: input.recipientProviderUserId,
+      recipientProviderWorkspaceId: input.recipientProviderWorkspaceId,
+    })
+    if (!member.provider_identity_id) throw new Error('Recipient has no provider identity.')
+    const claimable = await Claim.getOrCreate(env, db, {
+      chainId: executionWorkspace.chain_id,
+      providerIdentityId: member.provider_identity_id,
+    })
+    const result = await submitTip(env, db, {
+      accessKeyId: accessKey.id,
+      accessKeyPrivateKey: await AccessKey.decrypt(env, accessKey.ciphertext),
+      amount,
+      authorizationUsedAt: accessKey.authorization_used_at,
+      idempotencyKey: input.idempotencyKey,
+      keyAuthorization: KeyAuthorization.fromRpc(JSON.parse(accessKey.authorization) as never),
+      memo: input.memo,
+      providerChannelId: input.providerChannelId,
+      providerId: input.providerId,
+      providerThreadId: input.providerThreadId,
+      recipient: {
+        account: {
+          address: claimable.account_address,
+          created_at: claimable.account_created_at,
+          id: claimable.account_id,
+          updated_at: claimable.account_updated_at,
+        },
+        member,
+      },
+      recipientProviderUserId: input.recipientProviderUserId,
+      sender,
+      senderProviderUserId: input.senderProviderUserId,
+      source: input.source ?? 'command',
+      tokenAddress,
+      workspace: executionWorkspace,
+    })
+    return result.ok && result.status === 'sent' ? { ...result, claimable: true } : result
+  }
 
   if (!recipient)
     return await createPendingTip(env, db, {
