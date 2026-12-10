@@ -173,8 +173,9 @@ export function getAccessKeyFeeLimit(chainId: number, tokenAddress: string, peri
 }
 
 /**
- * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`, or Tempo's `:cad:`, `:chf:`,
- * `:sek:`, `:brl:` and `:mxn:`) tips in on a chain.
+ * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`, or the custom `:cad:`, `:chf:`,
+ * `:sek:`, `:brl:` and `:mxn:`) tips in on a chain. Reactions with the custom ones tip only when the
+ * workspace saved an amount for them.
  * Dollars tip in the workspace's default token when it is a dollar token, and otherwise in the
  * chain default, OUSD on mainnet and testnet. The retired `:tipbot_usd:`, `:tipbot_eur:` and
  * `:tipbot_gbp:` still count, so saved reaction amounts and old messages keep their currency.
