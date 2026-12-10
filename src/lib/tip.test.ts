@@ -77,11 +77,11 @@ test('parses tip mentions and memos', () => {
     recipientProviderUserId: 'UMEMBER',
     token: null,
   })
-  expect(Tip.parseTipText('<@UMEMBER> 5 :tipbot_eur: for lunch')).toEqual({
+  expect(Tip.parseTipText('<@UMEMBER> 5 :euro: for lunch')).toEqual({
     amount: 5_000_000,
     memo: 'lunch',
     recipientProviderUserId: 'UMEMBER',
-    token: ':tipbot_eur:',
+    token: ':euro:',
   })
   expect(Tip.parseTipText('<@UMEMBER> 5 :dollar: thanks')).toEqual({
     amount: 5_000_000,

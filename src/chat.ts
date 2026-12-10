@@ -1884,8 +1884,8 @@ const handlers = {
         'Send custom token with memo',
       ],
       [
-        `${getSlackCommand(env.HOST)} @account 0.005 :tipbot_eur:`,
-        'Send in euros; :tipbot_usd: sends dollars and :tipbot_gbp: pounds',
+        `${getSlackCommand(env.HOST)} @account 0.005 :euro:`,
+        'Send in euros; :dollar: sends dollars and :pound: pounds',
       ],
     ]
     const reactionTipConfigs = await getReactionTipConfigs(ctx.db, workspace?.id)
@@ -1913,35 +1913,20 @@ const handlers = {
         'Send by reacting to a message',
       ],
     ]
-    const [missingTokenEmoji, missingCurrencyEmoji] = await (async () => {
-      // Token icons show at full size, and currency emoji tip, once the workspace adds their
-      // `tipbot_*` emoji
+    const missingTokenEmoji = await (async () => {
+      // Token icons show at full size once the workspace adds their `tipbot_*` emoji
       const installation = await getSlack().getInstallation(ctx.provider.id)
-      if (!installation) return [[], []]
+      if (!installation) return []
       const emojiNames = await getTokenEmojiNames(installation.botToken)
-      const chainId = workspace?.chain_id ?? Tempo.chainLookup.mainnet
-      return [
-        Slack.tokenIcons.filter(
-          (token) => Tempo.isAllowedToken(chainId, token.address) && !emojiNames.has(token.emoji),
-        ),
-        ['tipbot_usd', 'tipbot_eur', 'tipbot_gbp'].filter(
-          (emoji) => Tempo.getCurrencyEmojiTokenAddress(chainId, emoji) && !emojiNames.has(emoji),
-        ),
-      ]
+      return Slack.tokenIcons.filter(
+        (token) =>
+          Tempo.isAllowedToken(workspace?.chain_id ?? Tempo.chainLookup.mainnet, token.address) &&
+          !emojiNames.has(token.emoji),
+      )
     })()
-    const tokenEmojiText =
-      [
-        ...(missingTokenEmoji.length
-          ? [
-              `*Token icons* To show token icons at full size, download these and add them as custom emoji with the same names (workspace menu › Tools & settings › Customize workspace › Emoji): ${missingTokenEmoji.map((token) => `<https://${env.HOST}/tokens/${token.file}.png|${token.emoji}>`).join(', ')}`,
-            ]
-          : []),
-        ...(missingCurrencyEmoji.length
-          ? [
-              `*Currency emoji* To tip in a currency by reacting or naming it, download these and add them as custom emoji with the same names: ${missingCurrencyEmoji.map((emoji) => `<https://${env.HOST}/emoji/${emoji}.png|${emoji}>`).join(', ')}`,
-            ]
-          : []),
-      ].join('\n\n') || undefined
+    const tokenEmojiText = missingTokenEmoji.length
+      ? `*Token icons* To show token icons at full size, download these and add them as custom emoji with the same names (workspace menu › Tools & settings › Customize workspace › Emoji): ${missingTokenEmoji.map((token) => `<https://${env.HOST}/tokens/${token.file}.png|${token.emoji}>`).join(', ')}`
+      : undefined
     const body = new URLSearchParams()
     body.set('channel', event.channel.id.replace(/^slack:/, ''))
     body.set(
@@ -3155,10 +3140,10 @@ export async function processSlackReaction(
     const configs = reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
     const config = configs.find((config) => config.emoji === reaction.reaction)
     if (config) return config
-    // Tipbot's banknote emoji, such as :tipbot_eur:, tip the :dollar: amount in their currency
-    // until the workspace sets their own amount.
+    // The euro and pound banknotes tip the :dollar: amount in their currency until the workspace
+    // sets their own amount.
     if (
-      !reaction.reaction.startsWith('tipbot_') ||
+      !['euro', 'pound'].includes(reaction.reaction) ||
       !Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, reaction.reaction)
     )
       return undefined

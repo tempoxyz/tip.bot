@@ -116,7 +116,7 @@ export function getTokenAddress(
   const address = Address.validate(value) ? Address.checksum(value) : null
   if (address && isAllowedToken(chainId, address)) return address
 
-  // Currency emoji, such as `:tipbot_eur:` or `:euro:`, pick their currency's token.
+  // Banknote emoji, such as `:euro:`, pick their currency's token.
   const emoji = value.match(/^:([a-z0-9_+-]+):(?::skin-tone-[2-6]:)?$/i)?.[1]?.toLowerCase()
   if (emoji) return getCurrencyEmojiTokenAddress(chainId, emoji, defaultTokenAddress)
 
@@ -153,10 +153,9 @@ export function getAccessKeyFeeLimit(chainId: number, tokenAddress: string, peri
 }
 
 /**
- * Returns the token a currency emoji tips in on a chain: the banknotes (`:dollar:`, `:euro:`,
- * `:pound:`) and Tipbot's own (`:tipbot_usd:`, `:tipbot_eur:`, `:tipbot_gbp:`). Dollars tip in
- * the workspace's default token when it is a dollar token, and otherwise in the chain default,
- * OUSD on mainnet and testnet. Returns null for other emoji, and for currencies with no allowed
+ * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`) tips in on a chain.
+ * Dollars tip in the workspace's default token when it is a dollar token, and otherwise in the
+ * chain default, OUSD on mainnet and testnet. Returns null for other emoji, and for currencies with no allowed
  * token on the chain, such as euros on testnet.
  */
 export function getCurrencyEmojiTokenAddress(
@@ -165,12 +164,12 @@ export function getCurrencyEmojiTokenAddress(
   defaultTokenAddress?: string | null,
 ) {
   const tokenAddress = (() => {
-    if (['dollar', 'tipbot_usd'].includes(emoji))
+    if (emoji === 'dollar')
       return defaultTokenAddress && getTokenMetadataFallback(defaultTokenAddress).currency === 'USD'
         ? Address.checksum(defaultTokenAddress)
         : getDefaultTokenAddress(chainId)
-    if (['euro', 'tipbot_eur'].includes(emoji)) return addressLookup.eurcE
-    if (['pound', 'tipbot_gbp'].includes(emoji)) return addressLookup.gbpa
+    if (emoji === 'euro') return addressLookup.eurcE
+    if (emoji === 'pound') return addressLookup.gbpa
     return null
   })()
   if (tokenAddress && isAllowedToken(chainId, tokenAddress)) return tokenAddress

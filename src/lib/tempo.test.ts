@@ -75,27 +75,23 @@ test('resolves supported token aliases', () => {
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'beta')).toBe(null)
 })
 
-test('resolves currency emoji to their currency tokens', () => {
-  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_eur:')).toBe(
-    Tempo.addressLookup.eurcE,
-  )
+test('resolves banknote emoji to their currency tokens', () => {
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':euro:')).toBe(Tempo.addressLookup.eurcE)
-  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':TIPBOT_GBP:')).toBe(
-    Tempo.addressLookup.gbpa,
-  )
-  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':pound:')).toBe(Tempo.addressLookup.gbpa)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':POUND:')).toBe(Tempo.addressLookup.gbpa)
   // The dollar banknote tips the workspace's dollar token, and OUSD when the default is not one.
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:')).toBe(
+    Tempo.addressLookup.ousd,
+  )
   expect(
     Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:', Tempo.addressLookup.usdcE),
   ).toBe(Tempo.addressLookup.usdcE)
   expect(
     Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:', Tempo.addressLookup.eurcE),
   ).toBe(Tempo.addressLookup.ousd)
-  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_usd:')).toBe(
-    Tempo.addressLookup.ousd,
-  )
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'eur')).toBe(Tempo.addressLookup.eurcE)
-  expect(Tempo.getTokenAddress(Tempo.chainLookup.testnet, ':tipbot_eur:')).toBe(null)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.testnet, ':euro:')).toBe(null)
+  // The retired custom banknotes no longer pick a token.
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_eur:')).toBe(null)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':pizza:')).toBe(null)
   expect(Tempo.getCurrencyEmojiTokenAddress(Tempo.chainLookup.mainnet, 'moneybag')).toBe(null)
 })
