@@ -454,8 +454,9 @@ export async function isClaimed(
  * Returns `undefined` when the account stays open after this try: it is closed or claimed, it was
  * claimed onchain without its link, which this marks as claimed, another try holds it, it was tipped
  * in the last minute or has a tip still landing, an earlier try's transaction may still land, a
- * refund's pending-tip window hasn't ended, or a refund finds a balance other than its confirmed
- * tips', which it leaves for someone to check rather than guess who paid what.
+ * refund's pending-tip window hasn't ended, or a refund finds less than its confirmed tips paid,
+ * which reopens the account and leaves it for someone to check rather than guess whom to pay. A
+ * refund that finds more returns each confirmed tip and leaves the rest in the account.
  */
 export async function sweep(
   env: Pick<
@@ -607,24 +608,44 @@ export async function sweep(
       ),
     ),
   )
-  // A refund returns what each confirmed tip paid, the only tips known to have landed, so the
-  // balance must be exactly theirs. More means a tip that looked failed or unconfirmed landed after
-  // all, or someone else paid the account, and less means the balance moved. Either way the refund
-  // can't tell whom to pay, so it moves nothing.
+  // A refund returns what each confirmed tip paid, the only tips known to have landed: Tipbot saves
+  // no transaction for a tip that failed or never confirmed.
   const confirmed = tips.filter((tip) => tip.confirmed_at)
-  if (
-    input.kind === 'refund' &&
-    tokens.some(
-      (token) =>
-        balances.get(token) !==
-        confirmed
-          .filter((tip) => Address.isEqual(tip.token_address as Address.Address, token))
-          .reduce((total, tip) => total + BigInt(tip.amount), 0n),
-    )
-  ) {
-    console.error('Claimable account balance does not match its confirmed tips:', input.id)
+  const owed = (token: Address.Address) =>
+    confirmed
+      .filter((tip) => Address.isEqual(tip.token_address as Address.Address, token))
+      .reduce((total, tip) => total + BigInt(tip.amount), 0n)
+  // Less than the confirmed tips means the balance moved, so the refund can't pay them all and moves
+  // nothing. The account reopens, unless the identity has opened its next one, so its member can
+  // still claim it or connect a wallet that takes its balance, and the cron tries it again.
+  if (input.kind === 'refund' && tokens.some((token) => balances.get(token)! < owed(token))) {
+    console.error('Claimable account balance is less than its tips:', input.id)
+    await db
+      .updateTable('claimable_account')
+      .set({ sweep_kind: null, sweep_started_at: null, updated_at: new Date().toISOString() })
+      .where('id', '=', input.id)
+      .where('swept_at', 'is', null)
+      .where('sweep_transaction_hash', 'is', null)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('claimable_account as other')
+              .select('other.id')
+              .whereRef('other.provider_identity_id', '=', 'claimable_account.provider_identity_id')
+              .whereRef('other.chain_id', '=', 'claimable_account.chain_id')
+              .where('other.sweep_started_at', 'is', null)
+              .where('other.swept_at', 'is', null),
+          ),
+        ),
+      )
+      .execute()
     return undefined
   }
+  // More is a payment from no tip Tipbot knows of, such as a tip that looked failed but landed,
+  // which stays in the account rather than going to someone who may not have sent it.
+  if (input.kind === 'refund' && tokens.some((token) => balances.get(token)! > owed(token)))
+    console.error('Claimable account holds more than its tips, which stays there:', input.id)
   const transfers = (
     input.kind === 'forward'
       ? tokens.map((token) => ({ amount: balances.get(token)!, to: input.to, token }))
