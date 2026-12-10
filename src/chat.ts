@@ -3476,7 +3476,12 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
 
     if (result.ok) {
       if (result.status === 'sent') {
-        if (receipt.threadTs === receipt.messageTs)
+        const listedMessageTs = await updateReceiptBoosts(provider.id, {
+          channelId: event.item.channel,
+          threadTs: receipt.threadTs,
+          workspaceId: receipt.workspaceId,
+        })
+        if (receipt.threadTs === receipt.messageTs && !listedMessageTs.includes(receipt.messageTs))
           await postSlackReceiptMessage(
             {
               channel: getChat().channel(`slack:${event.item.channel}`),
@@ -3491,12 +3496,6 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
             undefined,
             receipt.threadTs,
           )
-        else
-          await updateReceiptBoostAggregate(provider.id, {
-            channelId: event.item.channel,
-            threadTs: receipt.threadTs,
-            workspaceId: receipt.workspaceId,
-          })
         if (skippedRecipients.length)
           await postSlackEphemeral(
             provider.id,
@@ -5239,16 +5238,22 @@ export async function updateReactionTipAggregate(
   return json.ts
 }
 
-export async function updateReceiptBoostAggregate(
+/**
+ * Shows a thread's receipt boosts. Tipbot lists each receipt's boosts at the end of its own
+ * receipt message. Boosts on messages Tipbot cannot edit, such as the tipper's `@Tipbot tip`
+ * message, go in one "Boosts received in this thread" reply, except boosts on the thread's parent,
+ * which callers reply to one by one. Returns the receipts that now list their boosts.
+ */
+export async function updateReceiptBoosts(
   providerId: string,
   options: {
     channelId: string
     threadTs: string
     workspaceId: string
   },
-) {
+): Promise<string[]> {
   const db = DB.create(env.DB)
-  const rows = await db
+  const rowsQuery = db
     .selectFrom('tip_batch')
     .innerJoin('member as sender', 'sender.id', 'tip_batch.sender_member_id')
     .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
@@ -5273,11 +5278,11 @@ export async function updateReceiptBoostAggregate(
     .where('tip_batch.status', '=', 'confirmed')
     .where('tip_batch.transaction_hash', 'is not', null)
     .orderBy('tip_batch.created_at', 'asc')
-    .execute()
-  if (rows.length === 0) return
+  const rows = await rowsQuery.execute()
+  if (rows.length === 0) return []
 
   const installation = await getSlack().getInstallation(providerId)
-  if (!installation) return
+  if (!installation) return []
 
   const groups = rows.reduce(
     (groups, row) => {
@@ -5293,6 +5298,7 @@ export async function updateReceiptBoostAggregate(
       const line = `• <@${row.sender_provider_user_id}> boosted · <${Tempo.formatTxLink(row.chain_id, row.transaction_hash)}|Receipt>`
       if (group) {
         group.lines.push(line)
+        group.senderProviderUserIds.push(row.sender_provider_user_id)
         return groups
       }
       groups.push({
@@ -5301,6 +5307,7 @@ export async function updateReceiptBoostAggregate(
         defaultTokenAddress: row.default_token_address,
         lines: [line],
         messageTs,
+        senderProviderUserIds: [row.sender_provider_user_id],
         tokenAddress: row.token_address,
       })
       return groups
@@ -5311,14 +5318,127 @@ export async function updateReceiptBoostAggregate(
       defaultTokenAddress: string | null
       lines: string[]
       messageTs: string
+      senderProviderUserIds: string[]
       tokenAddress: string
     }>,
   )
-  if (groups.length === 0) return
+  if (groups.length === 0) return []
+
+  const listedMessageTs = await (async () => {
+    // The tipper's own `@Tipbot tip` message also counts as a receipt, but only they can edit it.
+    // D1 binds at most 100 parameters per query, so threads with many receipts query in chunks.
+    const keys = groups.map(
+      (group) => `mention:${providerId}:${options.channelId}:${group.messageTs}`,
+    )
+    const mentionKeys = new Set(
+      (
+        await Promise.all(
+          Array.from({ length: Math.ceil(keys.length / 99) }, (_, index) =>
+            db
+              .selectFrom('tip_batch')
+              .select('idempotency_key')
+              .where('workspace_id', '=', options.workspaceId)
+              .where('idempotency_key', 'in', keys.slice(index * 99, (index + 1) * 99))
+              .execute(),
+          ),
+        )
+      )
+        .flat()
+        .map((row) => row.idempotency_key),
+    )
+    const body = new URLSearchParams()
+    body.set('channel', options.channelId)
+    body.set('limit', '1000')
+    body.set('ts', options.threadTs)
+    const response = await getSlack().withBotToken(installation.botToken, () =>
+      fetch(`${env.SLACK_API_URL}/conversations.replies`, {
+        body,
+        headers: { authorization: `Bearer ${installation.botToken}` },
+        method: 'POST',
+      }),
+    )
+    const json = z.parse(
+      z.object({
+        messages: z
+          .array(
+            z.object({
+              blocks: z.array(z.unknown()).optional(),
+              text: z.string().optional(),
+              ts: z.string().optional(),
+            }),
+          )
+          .optional(),
+        ok: z.boolean().optional(),
+      }),
+      await response.json(),
+    )
+    // Without the thread, every boost goes in the reply so none goes unshown.
+    if (!json.ok) return []
+
+    const listedMessageTs: string[] = []
+    for (const group of groups) {
+      if (mentionKeys.has(`mention:${providerId}:${options.channelId}:${group.messageTs}`)) continue
+      const message = json.messages?.find((message) => message.ts === group.messageTs)
+      if (!message) continue
+      // Past 10 boosters, the last bullet sums up the rest so the receipt stays short.
+      const boostText = (
+        group.lines.length > 10
+          ? [
+              ...group.lines.slice(0, 9),
+              `• ${formatProviderUserMentionSummary(group.senderProviderUserIds.slice(9))} also boosted`,
+            ]
+          : group.lines
+      ).join('\n')
+      const receiptText = (message.text ?? '').replace(/\n\n• <@[\s\S]*$/, '')
+      const text = `${receiptText}\n\n${boostText}`
+      // Receipts whose boosts did not change keep their message as is.
+      if (message.text === text) {
+        listedMessageTs.push(group.messageTs)
+        continue
+      }
+      const updateBody = new URLSearchParams()
+      updateBody.set(
+        'blocks',
+        JSON.stringify([
+          ...(
+            message.blocks ?? [{ text: { text: receiptText, type: 'mrkdwn' }, type: 'section' }]
+          ).filter((block) => (block as { block_id?: unknown }).block_id !== 'receipt_boosts'),
+          {
+            block_id: 'receipt_boosts',
+            text: { text: boostText, type: 'mrkdwn' },
+            type: 'section',
+          },
+        ]),
+      )
+      updateBody.set('channel', options.channelId)
+      updateBody.set('text', text)
+      updateBody.set('ts', group.messageTs)
+      const updateResponse = await getSlack().withBotToken(installation.botToken, () =>
+        fetch(`${env.SLACK_API_URL}/chat.update`, {
+          body: updateBody,
+          headers: { authorization: `Bearer ${installation.botToken}` },
+          method: 'POST',
+        }),
+      )
+      const updateJson = z.parse(
+        z.object({ ok: z.boolean().optional() }),
+        await updateResponse.json(),
+      )
+      // Messages Tipbot cannot edit, and failed edits, fall back to the reply.
+      if (updateJson.ok) listedMessageTs.push(group.messageTs)
+    }
+    return listedMessageTs
+  })()
+  // A boost confirmed while this ran may be missing from the lists it wrote, so list again.
+  if ((await rowsQuery.execute()).length > rows.length)
+    return updateReceiptBoosts(providerId, options)
+  const replyGroups = groups.filter(
+    (group) => !listedMessageTs.includes(group.messageTs) && group.messageTs !== options.threadTs,
+  )
 
   const emojiNames = await getTokenEmojiNames(installation.botToken)
   const groupTexts = await Promise.all(
-    groups.map(async (group) => {
+    replyGroups.map(async (group) => {
       const token = await Tapimo.getTokenMetadata(env, group.chainId, group.tokenAddress)
       const amount = formatAmount(group.amount)
       // The boost summary is plain text, so it shows the token's emoji itself.
@@ -5370,6 +5490,32 @@ export async function updateReceiptBoostAggregate(
     .where('thread_ts', '=', options.threadTs)
     .executeTakeFirst()
 
+  // Receipts now list boosts that an older reply also listed, so the reply goes away.
+  if (replyGroups.length === 0) {
+    if (!existing) return listedMessageTs
+    const body = new URLSearchParams()
+    body.set('channel', options.channelId)
+    body.set('ts', existing.reply_ts)
+    const response = await getSlack().withBotToken(installation.botToken, () =>
+      fetch(`${env.SLACK_API_URL}/chat.delete`, {
+        body,
+        headers: { authorization: `Bearer ${installation.botToken}` },
+        method: 'POST',
+      }),
+    )
+    const json = z.parse(
+      z.object({
+        error: z.string().optional(),
+        ok: z.boolean().optional(),
+      }),
+      await response.json(),
+    )
+    if (!json.ok && json.error !== 'message_not_found')
+      throw Slack.slackApiError('chat.delete', json.error)
+    await db.deleteFrom('receipt_boost_thread').where('id', '=', existing.id).execute()
+    return listedMessageTs
+  }
+
   if (existing) {
     const body = new URLSearchParams()
     body.set('channel', options.channelId)
@@ -5395,7 +5541,7 @@ export async function updateReceiptBoostAggregate(
       .set({ updated_at: new Date().toISOString() })
       .where('id', '=', existing.id)
       .execute()
-    return
+    return listedMessageTs
   }
 
   const body = new URLSearchParams()
@@ -5438,6 +5584,7 @@ export async function updateReceiptBoostAggregate(
   } catch (error) {
     if (!isUniqueConstraintError(error)) throw error
   }
+  return listedMessageTs
 }
 
 function isUniqueConstraintError(error: unknown) {
