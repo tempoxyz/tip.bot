@@ -20,7 +20,7 @@ import {
   createClient,
   http,
 } from 'viem'
-import { sendTransaction } from 'viem/actions'
+import { sendTransaction, waitForTransactionReceipt } from 'viem/actions'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Account as TempoAccount, Actions, withRelay } from 'viem/tempo'
 import { getNodeError } from 'viem/utils'
@@ -1960,6 +1960,31 @@ async function submitTipBatch(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ error, ok: false as const }),
     )
+  // A tip counts as sent once accepted, but its access key is authorized only once it lands. A tip
+  // sent right after the one that authorized the key waits for that one to land.
+  const authorization =
+    input.accessKeyId &&
+    input.authorizationUsedAt &&
+    Date.now() - Date.parse(input.authorizationUsedAt) < 5 * 60 * 1000 // 5 minutes
+      ? db
+          .selectFrom('tip_batch')
+          .innerJoin('tip', 'tip.batch_id', 'tip_batch.id')
+          .select('tip_batch.transaction_hash')
+          .where('tip.access_key_id', '=', input.accessKeyId)
+          .where('tip_batch.status', '=', 'confirmed')
+          .where('tip_batch.included_at', 'is', null)
+          .executeTakeFirst()
+          .then(async (batch) => {
+            if (!batch?.transaction_hash) return
+            await waitForTransactionReceipt(client, {
+              hash: batch.transaction_hash as `0x${string}`,
+              pollingInterval: 250, // 0.25 seconds
+              timeout: 5_000, // 5 seconds
+            })
+          })
+          // The send below fails on its own if the key is still not authorized.
+          .catch(() => {})
+      : undefined
   try {
     const statements = [
       db.insertInto('tip_batch').values({
@@ -2036,6 +2061,7 @@ async function submitTipBatch(
     if (!balanceResult.ok) throw balanceResult.error
     Timing.mark('balance_ms')
     if (balanceResult.value.amount < BigInt(totalAmount)) throw new InsufficientFundsError()
+    await authorization
     // The receipt needs the token's name; fetch it while the transaction is sent.
     const tokenMetadataPromise = Tapimo.getTokenMetadata(
       env,

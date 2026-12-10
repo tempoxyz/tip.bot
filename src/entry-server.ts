@@ -53,8 +53,12 @@ export default {
     // TODO: cron union type gen
     // https://github.com/cloudflare/workers-sdk/pull/12740
     const crons = {
+      // Each task runs to the end even when the other fails.
       '* * * * *': (env: Env, ctx: ExecutionContext) =>
-        Promise.all([checkTipBatches(env, ctx), closeExpired(env, ctx)]),
+        Promise.allSettled([checkTipBatches(env, ctx), closeExpired(env, ctx)]).then((results) => {
+          for (const result of results)
+            if (result.status === 'rejected') console.error('Cron task failed:', result.reason)
+        }),
     } as const
     const task = crons[controller.cron as keyof typeof crons]
     if (task) ctx.waitUntil(task(env, ctx))
