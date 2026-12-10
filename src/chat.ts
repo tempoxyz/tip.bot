@@ -336,6 +336,64 @@ export function getSlack() {
     encryptionKey: env.SECRET_KEY,
     signingSecret: env.SLACK_SIGNING_SECRET,
   })
+  // A tip reads its installation 4 or 5 times, each a Durable Object read and a decrypt, so each
+  // Worker keeps installations briefly. Overriding the instance method covers chat-sdk's own reads.
+  const cache = new Map<string, { expiresAt: number; value: ReturnType<typeof getInstallation> }>()
+  const getInstallation = slack.getInstallation.bind(slack)
+  slack.getInstallation = (teamId) => {
+    const cached = cache.get(teamId)
+    if (cached && cached.expiresAt > Date.now()) return cached.value
+    const value = getInstallation(teamId)
+    cache.set(teamId, { expiresAt: Date.now() + 60 * 1000, value }) // 1 minute
+    // Misses and failures are read again next time, so a new install shows up at once.
+    value.then(
+      (installation) => {
+        if (!installation) cache.delete(teamId)
+      },
+      () => cache.delete(teamId),
+    )
+    return value
+  }
+  for (const method of ['deleteInstallation', 'setInstallation'] as const) {
+    const write = slack[method].bind(slack) as (teamId: string, ...rest: never[]) => Promise<void>
+    slack[method] = ((teamId: string, ...rest: never[]) => {
+      cache.delete(teamId)
+      return write(teamId, ...rest).finally(() => cache.delete(teamId))
+    }) as never
+  }
+  // Another Worker may have stored a reinstall's new token, so drop any installation whose token
+  // Slack rejects.
+  const withBotToken = slack.withBotToken.bind(slack)
+  slack.withBotToken = ((token: string, fn: () => unknown) => {
+    const result = withBotToken(token, fn)
+    const dropIfRevoked = (error: unknown) => {
+      if (
+        !['account_inactive', 'invalid_auth', 'not_authed', 'token_revoked'].includes(String(error))
+      )
+        return
+      for (const [teamId, entry] of cache)
+        void entry.value.then((installation) => {
+          if (installation?.botToken === token) cache.delete(teamId)
+        })
+    }
+    if (result instanceof Promise)
+      result.then(
+        (value) => {
+          if (value instanceof Response)
+            value
+              .clone()
+              .json()
+              .then((json) => dropIfRevoked((json as { error?: unknown } | null)?.error))
+              .catch(() => {})
+        },
+        (error) =>
+          dropIfRevoked(
+            (error as { code?: unknown; data?: { error?: unknown } } | null)?.data?.error ??
+              (error as { code?: unknown } | null)?.code,
+          ),
+      )
+    return result
+  }) as typeof slack.withBotToken
   return slack
 }
 

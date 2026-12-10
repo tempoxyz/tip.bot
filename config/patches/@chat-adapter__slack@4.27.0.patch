@@ -1,5 +1,5 @@
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index b83318f..a3246f6 100644
+index b83318f020332a5c55871d886b268f5308469ad9..a3246f68d5067cf8b0c92047a8f0cb66b98fb25d 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -150,6 +150,7 @@ interface SlackThreadId {
@@ -72,7 +72,7 @@ index b83318f..a3246f6 100644
      user: string;
  }
 diff --git a/dist/index.js b/dist/index.js
-index e1d9675..a02b223 100644
+index e1d9675be93dfbd8a1e128edb9c2db0448b18109..3ca167f278bdae16dbc95529e3d4ca1453a4ee7a 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1282,10 +1282,56 @@ var SlackAdapter = class _SlackAdapter {
@@ -133,3 +133,37 @@ index e1d9675..a02b223 100644
            options
          );
          options?.waitUntil?.(task);
+@@ -1370,7 +1416,8 @@ var SlackAdapter = class _SlackAdapter {
+       channelId,
+       triggerId
+     });
+-    const userInfo = await this.lookupUser(userId);
++    // Tipbot does not use the sender's name; skipping users.info and its cache saves a round trip.
++    const userInfo = null;
+     const event = {
+       command,
+       text,
+@@ -2441,10 +2488,10 @@ var SlackAdapter = class _SlackAdapter {
+     const rawText = event.text || "";
+     let userName = event.username || "unknown";
+     let fullName = event.username || "unknown";
++    // Tipbot does not use author names; skipping users.info and its cache saves a round trip.
+     if (event.user && !event.username) {
+-      const userInfo = await this.lookupUser(event.user);
+-      userName = userInfo?.displayName ?? event.user;
+-      fullName = userInfo?.realName ?? userName;
++      userName = event.user;
++      fullName = event.user;
+     }
+     if (event.user && this.chat) {
+       try {
+@@ -2464,7 +2511,8 @@ var SlackAdapter = class _SlackAdapter {
+         });
+       }
+     }
+-    const text = await this.resolveInlineMentions(rawText, skipSelfMention);
++    // Tipbot parses raw <@U...> mentions, so skip a users.info lookup per mentioned account.
++    const text = rawText;
+     return new Message({
+       id: event.ts || "",
+       threadId,
