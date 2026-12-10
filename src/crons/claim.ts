@@ -4,7 +4,7 @@ import * as DB from '#db/client.ts'
 
 /**
  * Sweeps open claimable accounts: one whose member connected another wallet forwards its balance
- * there, and one whose pending-tip window ended refunds its tips to their senders. Each account
+ * there, and one whose pending-tip window ended refunds its tips to their senders, once each. Each account
  * waits 10 minutes between tries, so the ones it cannot sweep yet, or whose sweeps fail, don't hold
  * up the rest of the queue.
  */
@@ -64,10 +64,18 @@ export async function sweepClaimableAccounts(env: Env, _ctx?: ExecutionContext) 
         ),
       ]),
     )
+    // An account refunded already holds only funds from no tip, which wait for its member, until a
+    // newer tip needs refunding.
     .where((eb) =>
       eb.or([
-        eb('claimable_account.expires_at', '<=', now.toISOString()),
         eb('account.id', 'is not', null),
+        eb.and([
+          eb('claimable_account.expires_at', '<=', now.toISOString()),
+          eb.or([
+            eb('claimable_account.refunded_at', 'is', null),
+            eb('claimable_account.tipped_at', '>', eb.ref('claimable_account.refunded_at')),
+          ]),
+        ]),
       ]),
     )
     // SQLite sorts accounts never tried first.
