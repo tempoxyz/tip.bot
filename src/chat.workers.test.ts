@@ -5001,8 +5001,10 @@ test('@Tipbot mention answers thanks with AI reply', async () => {
   expect(tips).toHaveLength(0)
 })
 
-test('@Tipbot mention wires AI reply author mentions', async () => {
-  aiRunMock.mockResolvedValueOnce({ response: '@admin, anytime.' } as never)
+test('@Tipbot mention tags the author and strips mentions from AI replies', async () => {
+  aiRunMock.mockResolvedValueOnce({
+    response: `@Joshie, anytime. <@${Constants.slack.memberUserId}> <<!x>!here> try \`@Tipbot help\``,
+  } as never)
   const messageTs = `1700000017.${Nanoid.generate().slice(0, 6)}`
 
   const response = await postSlackAppMention({
@@ -5011,7 +5013,12 @@ test('@Tipbot mention wires AI reply author mentions', async () => {
   })
 
   expect(response.status).toBe(200)
-  await expectSlackThreadMessage(messageTs, `<@${Constants.slack.adminUserId}>, anytime.`)
+  await expectSlackThreadMessage(
+    messageTs,
+    `<@${Constants.slack.adminUserId}> Joshie, anytime. !here try \`@Tipbot help\``,
+  )
+  await expectSlackThreadMessageNotContaining(messageTs, Constants.slack.memberUserId)
+  await expectSlackThreadMessageNotContaining(messageTs, '<!here>')
 })
 
 test('@Tipbot mention uses AI for valid payment syntax hints', async () => {
@@ -5028,19 +5035,6 @@ test('@Tipbot mention uses AI for valid payment syntax hints', async () => {
   expect(response.status).toBe(200)
   expect(aiRunMock).toHaveBeenCalledOnce()
   await expectSlackThreadMessage(messageTs, 'Close. Try `@Tipbot @account for coffee`.')
-})
-
-test('@Tipbot mention falls back when AI returns an unwired mention', async () => {
-  aiRunMock.mockResolvedValueOnce({ response: '@Joshie, anytime.' } as never)
-  const messageTs = `1700000018.${Nanoid.generate().slice(0, 6)}`
-
-  const response = await postSlackAppMention({
-    messageTs,
-    text: `<@${Constants.slack.botUserId}> thank you`,
-  })
-
-  expect(response.status).toBe(200)
-  await expectSlackThreadMessage(messageTs, 'Anytime.')
 })
 
 test('@Tipbot mention answers setup questions with AI reply', async () => {
