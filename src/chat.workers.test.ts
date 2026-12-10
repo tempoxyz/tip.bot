@@ -5003,7 +5003,7 @@ test('@Tipbot mention answers thanks with AI reply', async () => {
 
 test('@Tipbot mention tags the author and strips mentions from AI replies', async () => {
   aiRunMock.mockResolvedValueOnce({
-    response: `@Joshie, anytime. <@${Constants.slack.memberUserId}> <!here> @Tipbot loves you`,
+    response: `@Joshie, anytime. <@${Constants.slack.memberUserId}> <<!x>!here> try \`@Tipbot help\``,
   } as never)
   const messageTs = `1700000017.${Nanoid.generate().slice(0, 6)}`
 
@@ -5015,7 +5015,7 @@ test('@Tipbot mention tags the author and strips mentions from AI replies', asyn
   expect(response.status).toBe(200)
   await expectSlackThreadMessage(
     messageTs,
-    `<@${Constants.slack.adminUserId}> Joshie, anytime. Tipbot loves you`,
+    `<@${Constants.slack.adminUserId}> Joshie, anytime. !here try \`@Tipbot help\``,
   )
   await expectSlackThreadMessageNotContaining(messageTs, Constants.slack.memberUserId)
   await expectSlackThreadMessageNotContaining(messageTs, '<!here>')

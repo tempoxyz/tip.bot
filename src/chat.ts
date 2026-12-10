@@ -5898,21 +5898,26 @@ function formatInvalidMentionAiReply(
   value: string,
   options: { paymentSyntaxRequired?: boolean } = {},
 ) {
-  // The model must not ping anyone, so drop Slack mention tokens and turn other @names into plain
-  // names instead of discarding the reply. The tip syntax keeps its @s.
+  // The model must not ping anyone. Slack pings only through <@…>, <!…>, and <#…> tokens, so drop
+  // them and then every leftover < or > so none can re-form. Other @names become plain names
+  // instead of discarding the reply; @Tipbot and @account stay so command hints still work.
   const syntax = `@${getSlackBotDisplayName(env.HOST)} @account for coffee`
   const reply = value
-    .split(syntax)
-    .map((part) =>
-      part.replace(/<[@!#][^>]*>/g, '').replace(/(^|[^\p{L}\p{N}_])@+(?=[\p{L}\p{N}])/gu, '$1'),
+    .replace(/<[@!#][^>]*>/g, '')
+    .replace(/[<>]/g, '')
+    .replace(
+      new RegExp(
+        `(^|[^\\p{L}\\p{N}_])@+(?!(?:${getSlackBotDisplayName(env.HOST)}|account)\\b)(?=[\\p{L}\\p{N}])`,
+        'giu',
+      ),
+      '$1',
     )
-    .join(syntax)
     .replace(/\s{2,}/g, ' ')
     .trim()
   const reason = (() => {
     if (!reply) return 'empty'
     if (reply.length > 200) return 'too long'
-    if (/^tipbot[.!?]?$/i.test(reply)) return 'bare Tipbot'
+    if (/^@?tipbot[.!?]?$/i.test(reply)) return 'bare Tipbot'
     if (options.paymentSyntaxRequired && !reply.includes(syntax)) return 'missing tip syntax'
     return null
   })()
