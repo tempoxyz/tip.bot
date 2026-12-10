@@ -90,7 +90,9 @@ type claimable_account = {
   provider_identity_id: string
   sweep_attempted_at: string | null
   sweep_kind: 'forward' | 'refund' | null
+  sweep_started_at: string | null
   sweep_transaction_hash: string | null
+  sweep_valid_before: number | null
   swept_at: string | null
   tipped_at: string
   updated_at: k.Generated<string>
