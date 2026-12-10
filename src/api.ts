@@ -14,6 +14,7 @@ import * as TempoId from '#/lib/tempoId.ts'
 import * as Timing from '#/lib/timing.ts'
 import * as Tip from '#/lib/tip.ts'
 import * as Twitter from '#/lib/twitter.ts'
+import { processSlackReactionMessage } from '#/queues/slackReaction.ts'
 import * as DB from '#db/client.ts'
 
 type AppEnv = {
@@ -734,13 +735,35 @@ export const api = new Hono<AppEnv>()
         .setIfNotExists(duplicateKey, true, 65 * 60 * 1000) // 65 minutes
       if (!inserted) return new Response('', { status: 200 })
       try {
-        await c.env.SLACK_REACTION_QUEUE.send(reaction)
-        return new Response('', { status: 200 })
+        // A durable backup: the queue delivers it a minute later, and it does nothing once the
+        // run below finishes. Waiting on the queue added 1 to 7 s to every reaction tip.
+        await c.env.SLACK_REACTION_QUEUE.send(reaction, { delaySeconds: 60 }) // 1 minute
       } catch (error) {
         console.error('Failed to enqueue signed Slack reaction event:', error)
         await Chat.getChat().getState().delete(duplicateKey)
         return new Response('Queue unavailable', { status: 503 })
       }
+      const timing = Timing.create('event', receivedAt)
+      c.executionCtx.waitUntil(
+        Timing.run(timing, async () => {
+          Timing.mark('handler_ms')
+          // Time from Slack's reaction event until this webhook received it.
+          Timing.set(
+            'received_after_event_ms',
+            receivedAt - Math.round(Number(reaction.event_ts) * 1000),
+          )
+          // Not the last attempt, so a failure throws and the queued copy retries it.
+          await Chat.processSlackReaction(reaction)
+          await Chat.getChat()
+            .getState()
+            .set(processSlackReactionMessage.doneKey(reaction), true, 65 * 60 * 1000) // 65 minutes
+        })
+          .catch((error) =>
+            console.warn('Slack reaction failed; its queued copy retries it.', error),
+          )
+          .finally(() => Timing.log(timing)),
+      )
+      return new Response('', { status: 200 })
     }
 
     const params = request.headers

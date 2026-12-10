@@ -1302,21 +1302,25 @@ describe('/api/chat/slack', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(sendSpy).toHaveBeenCalledWith({
-      event_id: 'EvReactionQueue',
-      event_ts: '1700000000.000002',
-      item: {
-        channel: Constants.slack.channelId,
-        ts: '1700000000.000001',
-        type: 'message',
+    expect(sendSpy).toHaveBeenCalledWith(
+      {
+        event_id: 'EvReactionQueue',
+        event_ts: '1700000000.000002',
+        item: {
+          channel: Constants.slack.channelId,
+          ts: '1700000000.000001',
+          type: 'message',
+        },
+        item_user: Constants.slack.memberUserId,
+        reaction: 'money_with_wings',
+        team_id: Constants.slack.teamId,
+        type: 'reaction_added',
+        user: Constants.slack.adminUserId,
       },
-      item_user: Constants.slack.memberUserId,
-      reaction: 'money_with_wings',
-      team_id: Constants.slack.teamId,
-      type: 'reaction_added',
-      user: Constants.slack.adminUserId,
-    })
-    expect(executionCtx.waitUntil).not.toHaveBeenCalled()
+      { delaySeconds: 60 },
+    )
+    // The webhook also processes the reaction right away, with the queued copy as backup.
+    expect(executionCtx.waitUntil).toHaveBeenCalledTimes(1)
 
     const retried = await client.api.chat.slack.$post(
       {},
@@ -1380,7 +1384,7 @@ describe('/api/chat/slack', () => {
     expect(await response.text()).toBe('Queue unavailable')
     expect(retried.status).toBe(200)
     expect(sendSpy).toHaveBeenCalledTimes(2)
-    expect(executionCtx.waitUntil).not.toHaveBeenCalled()
+    expect(executionCtx.waitUntil).toHaveBeenCalledTimes(1)
   })
 
   test('publishes workspace missing Home tab on app_home_opened', async () => {
