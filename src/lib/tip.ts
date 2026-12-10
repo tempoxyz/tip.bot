@@ -2219,6 +2219,8 @@ async function submitTipBatch(
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Tip submission failed.'
     const code = isInsufficientFundsError(error) ? 'insufficient_funds' : 'failed'
+    // The tip message only says it failed, so this keeps why, such as an RPC refusal, in the logs.
+    if (code === 'failed') console.error(`Tip batch ${batchId} failed:`, describeError(error))
     await db
       .updateTable('tip_batch')
       .set({ failure_reason: message, status: 'failed', updated_at: new Date().toISOString() })
