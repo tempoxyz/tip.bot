@@ -6326,6 +6326,14 @@ test('reaction tipping reports unconnected sender', async () => {
     fetchSpy,
     'Payment not sent. Connect to Tipbot with `@Tipbot connect` or `/tip connect` and try again.',
   )
+  // The queue's backup copy of the reaction must not reply a second time.
+  expect(
+    fetchSpy.mock.calls.filter(([input]) =>
+      (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).endsWith(
+        '/chat.postEphemeral',
+      ),
+    ),
+  ).toHaveLength(1)
   await expectSlackThreadMessageNotContaining(message.ts, 'tipped', { channelId })
   fetchSpy.mockRestore()
 })
@@ -9769,12 +9777,9 @@ async function postSlackReaction(options: {
   teamId?: string
   userId: string
 }) {
+  const queued: Slack.ReactionEvent[] = []
   const send = vi.spyOn(env.SLACK_REACTION_QUEUE, 'send').mockImplementation(async (reaction) => {
-    await processSlackReactionMessage({
-      attempts: 1,
-      body: reaction,
-      timestamp: new Date(),
-    } as Message<Slack.ReactionEvent>)
+    queued.push(reaction as Slack.ReactionEvent)
     return { metadata: { metrics: { backlogBytes: 0, backlogCount: 0 } } }
   })
   const body = JSON.stringify({
@@ -9806,6 +9811,14 @@ async function postSlackReaction(options: {
     },
   )
   send.mockRestore()
+  await drainWaitUntil()
+  // Delivers the queue's delayed backup copy, which must not repeat the webhook's work.
+  for (const reaction of queued)
+    await processSlackReactionMessage({
+      attempts: 1,
+      body: reaction,
+      timestamp: new Date(),
+    } as Message<Slack.ReactionEvent>)
   await drainWaitUntil()
   return response
 }
