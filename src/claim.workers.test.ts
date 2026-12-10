@@ -753,7 +753,7 @@ test('retries a sweep cut off while a newer account is open', async () => {
   ])
 }, 60_000) // 60 seconds
 
-test('leaves a refund whose balance does not match its confirmed tips', async () => {
+test('refunds the tips of a claimable account and leaves a payment from no tip', async () => {
   await connectSender()
   const recipientProviderUserId = `U${Nanoid.generate()}`
   await sendTip({ recipientProviderUserId })
@@ -761,27 +761,61 @@ test('leaves a refund whose balance does not match its confirmed tips', async ()
   // Someone else paid the account too.
   await fundClaimableAccount(claimable.account_address)
   await expireClaimableAccount(claimable.id)
-  const balance = await getBalance(claimable.account_address)
+  const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
+  const before = await getBalance(sender)
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(swept?.transfers).toEqual([{ amount: 10_000n, to: sender, token: expect.any(String) }])
+  expect(error).toHaveBeenCalledWith(
+    'Claimable account holds more than its tips, which stays there:',
+    claimable.id,
+  )
+  await expect(getBalance(sender)).resolves.toBe(before + 10_000n)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(parseUnits('10', 6))
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select('swept_at')
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ swept_at: expect.any(String) })
+}, 60_000) // 60 seconds
+
+test('reopens an account whose balance is less than its tips', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  // The account's balance moved, so it no longer covers its tip.
+  await db
+    .updateTable('tip')
+    .set({ amount: 20_000 })
+    .where('recipient_id', '=', claimable.account_id)
+    .execute()
+  await expireClaimableAccount(claimable.id)
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
 
   const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
 
   expect(swept).toBeUndefined()
   expect(error).toHaveBeenCalledWith(
-    'Claimable account balance does not match its confirmed tips:',
+    'Claimable account balance is less than its tips:',
     claimable.id,
   )
-  await expect(getBalance(claimable.account_address)).resolves.toBe(balance)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(10_000n)
   await expect(
     db
       .selectFrom('claimable_account')
       .select(['sweep_started_at', 'sweep_transaction_hash', 'swept_at'])
       .where('id', '=', claimable.id)
       .executeTakeFirstOrThrow(),
-  ).resolves.toEqual({
-    sweep_started_at: expect.any(String),
-    sweep_transaction_hash: null,
-    swept_at: null,
+  ).resolves.toEqual({ sweep_started_at: null, sweep_transaction_hash: null, swept_at: null })
+  // New tips still land in the reopened account.
+  await sendTip({ recipientProviderUserId })
+  await expect(getClaimableAccount(recipientProviderUserId)).resolves.toMatchObject({
+    id: claimable.id,
   })
 }, 60_000) // 60 seconds
 
