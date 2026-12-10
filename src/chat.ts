@@ -8481,6 +8481,24 @@ async function settleStaleTipBatch(
       })
     : null
   const now = new Date().toISOString()
+  // A landed transaction, even a reverted one, carried the key's authorization if the key had not
+  // been used yet.
+  if (receipt)
+    await db
+      .updateTable('access_key')
+      .set({ authorization_used_at: now, updated_at: now })
+      .where(
+        'id',
+        'in',
+        db
+          .selectFrom('tip')
+          .select('access_key_id')
+          .where('batch_id', '=', batch.id)
+          .where('access_key_id', 'is not', null)
+          .$narrowType<{ access_key_id: string }>(),
+      )
+      .where('authorization_used_at', 'is', null)
+      .execute()
   if (receipt?.status === 'success') {
     const confirmed = await db
       .updateTable('tip_batch')
@@ -8498,22 +8516,6 @@ async function settleStaleTipBatch(
       .updateTable('tip')
       .set({ confirmed_at: now, updated_at: now })
       .where('batch_id', '=', batch.id)
-      .execute()
-    // The transaction carried the key's authorization if the key had not been used yet.
-    await db
-      .updateTable('access_key')
-      .set({ authorization_used_at: now, updated_at: now })
-      .where(
-        'id',
-        'in',
-        db
-          .selectFrom('tip')
-          .select('access_key_id')
-          .where('batch_id', '=', batch.id)
-          .where('access_key_id', 'is not', null)
-          .$narrowType<{ access_key_id: string }>(),
-      )
-      .where('authorization_used_at', 'is', null)
       .execute()
     return
   }
