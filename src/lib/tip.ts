@@ -2490,5 +2490,8 @@ function describeError(error: unknown) {
     })
     current = value.cause
   }
-  return JSON.stringify(causes)
+  // Decoded revert arguments can hold BigInts, which JSON.stringify otherwise throws on.
+  return JSON.stringify(causes, (_key, value) =>
+    typeof value === 'bigint' ? value.toString() : value,
+  )
 }
