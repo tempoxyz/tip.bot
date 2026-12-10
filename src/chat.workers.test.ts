@@ -6945,9 +6945,46 @@ test('plus reaction boosts a receipt', async () => {
       recipient_count: 1,
       status: 'confirmed',
     })
-  await expectSlackThreadMessage(receiptTs, `<@${Constants.slack.adminUserId}> boosted`, {
+  await expectSlackThreadMessage(
+    receiptTs,
+    `$0.001 · Receipt\n\n• <@${Constants.slack.adminUserId}> boosted · <`,
+    { wait: true },
+  )
+}, 20_000) // 20 seconds
+
+test('receipt boost replies when Slack cannot read the receipt thread', async () => {
+  await connectTipAccounts()
+  const originalFetch = globalThis.fetch
+  // Fail only the thread read that lists boosts, not the reaction's message lookup
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (
+      url.endsWith('/conversations.replies') &&
+      new URLSearchParams(init?.body as URLSearchParams).get('limit') === '1000'
+    )
+      return Response.json({ error: 'ratelimited', ok: false })
+    return originalFetch(input, init)
+  })
+
+  const tipResponse = await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const receiptTs = await findSlackMessageTs(
+    `<@${Constants.slack.adminUserId}> tipped <@${Constants.slack.memberUserId}> $0.001 · Receipt`,
+  )
+  const boostResponse = await postSlackReaction({
+    messageTs: receiptTs,
+    reaction: '+',
+    userId: Constants.slack.adminUserId,
+  })
+
+  expect(tipResponse.status).toBe(200)
+  expect(boostResponse.status).toBe(200)
+  await expectSlackThreadMessage(receiptTs, `<@${Constants.slack.adminUserId}> boosted · Receipt`, {
     wait: true,
   })
+  await expectSlackThreadMessageNotContaining(
+    receiptTs,
+    `$0.001 · Receipt\n\n• <@${Constants.slack.adminUserId}> boosted`,
+  )
 }, 20_000) // 20 seconds
 
 test('plus reaction boosts an original app mention tip message', async () => {

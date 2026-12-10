@@ -5253,7 +5253,7 @@ export async function updateReceiptBoosts(
   },
 ): Promise<string[]> {
   const db = DB.create(env.DB)
-  const rows = await db
+  const rowsQuery = db
     .selectFrom('tip_batch')
     .innerJoin('member as sender', 'sender.id', 'tip_batch.sender_member_id')
     .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
@@ -5278,7 +5278,7 @@ export async function updateReceiptBoosts(
     .where('tip_batch.status', '=', 'confirmed')
     .where('tip_batch.transaction_hash', 'is not', null)
     .orderBy('tip_batch.created_at', 'asc')
-    .execute()
+  const rows = await rowsQuery.execute()
   if (rows.length === 0) return []
 
   const installation = await getSlack().getInstallation(providerId)
@@ -5324,20 +5324,108 @@ export async function updateReceiptBoosts(
   )
   if (groups.length === 0) return []
 
-  const listedMessageTs: string[] = []
-  for (const group of groups)
-    if (
-      await updateReceiptBoostList(db, installation.botToken, {
-        channelId: options.channelId,
-        lines: group.lines,
-        messageTs: group.messageTs,
-        providerId,
-        senderProviderUserIds: group.senderProviderUserIds,
-        threadTs: options.threadTs,
-        workspaceId: options.workspaceId,
-      })
+  const listedMessageTs = await (async () => {
+    // The tipper's own `@Tipbot tip` message also counts as a receipt, but only they can edit it.
+    const mentionKeys = new Set(
+      (
+        await db
+          .selectFrom('tip_batch')
+          .select('idempotency_key')
+          .where('workspace_id', '=', options.workspaceId)
+          .where(
+            'idempotency_key',
+            'in',
+            groups.map((group) => `mention:${providerId}:${options.channelId}:${group.messageTs}`),
+          )
+          .execute()
+      ).map((row) => row.idempotency_key),
     )
-      listedMessageTs.push(group.messageTs)
+    const body = new URLSearchParams()
+    body.set('channel', options.channelId)
+    body.set('limit', '1000')
+    body.set('ts', options.threadTs)
+    const response = await getSlack().withBotToken(installation.botToken, () =>
+      fetch(`${env.SLACK_API_URL}/conversations.replies`, {
+        body,
+        headers: { authorization: `Bearer ${installation.botToken}` },
+        method: 'POST',
+      }),
+    )
+    const json = z.parse(
+      z.object({
+        messages: z
+          .array(
+            z.object({
+              blocks: z.array(z.unknown()).optional(),
+              text: z.string().optional(),
+              ts: z.string().optional(),
+            }),
+          )
+          .optional(),
+        ok: z.boolean().optional(),
+      }),
+      await response.json(),
+    )
+    // Without the thread, every boost goes in the reply so none goes unshown.
+    if (!json.ok) return []
+
+    const listedMessageTs: string[] = []
+    for (const group of groups) {
+      if (mentionKeys.has(`mention:${providerId}:${options.channelId}:${group.messageTs}`)) continue
+      const message = json.messages?.find((message) => message.ts === group.messageTs)
+      if (!message) continue
+      // Past 10 boosters, the last bullet sums up the rest so the receipt stays short.
+      const boostText = (
+        group.lines.length > 10
+          ? [
+              ...group.lines.slice(0, 9),
+              `• ${formatProviderUserMentionSummary(group.senderProviderUserIds.slice(9))} also boosted`,
+            ]
+          : group.lines
+      ).join('\n')
+      const receiptText = (message.text ?? '').replace(/\n\n• <@[\s\S]*$/, '')
+      const text = `${receiptText}\n\n${boostText}`
+      // Receipts whose boosts did not change keep their message as is.
+      if (message.text === text) {
+        listedMessageTs.push(group.messageTs)
+        continue
+      }
+      const updateBody = new URLSearchParams()
+      updateBody.set(
+        'blocks',
+        JSON.stringify([
+          ...(
+            message.blocks ?? [{ text: { text: receiptText, type: 'mrkdwn' }, type: 'section' }]
+          ).filter((block) => (block as { block_id?: unknown }).block_id !== 'receipt_boosts'),
+          {
+            block_id: 'receipt_boosts',
+            text: { text: boostText, type: 'mrkdwn' },
+            type: 'section',
+          },
+        ]),
+      )
+      updateBody.set('channel', options.channelId)
+      updateBody.set('text', text)
+      updateBody.set('ts', group.messageTs)
+      const updateResponse = await getSlack().withBotToken(installation.botToken, () =>
+        fetch(`${env.SLACK_API_URL}/chat.update`, {
+          body: updateBody,
+          headers: { authorization: `Bearer ${installation.botToken}` },
+          method: 'POST',
+        }),
+      )
+      const updateJson = z.parse(
+        z.object({ ok: z.boolean().optional() }),
+        await updateResponse.json(),
+      )
+      // Messages Tipbot cannot edit, and failed edits, fall back to the reply.
+      if (updateJson.ok) listedMessageTs.push(group.messageTs)
+    }
+    return listedMessageTs
+  })()
+  // A boost confirmed while this ran may be missing from the lists it wrote, so list again.
+  if ((await rowsQuery.execute()).length > rows.length)
+    return updateReceiptBoosts(providerId, options)
   const replyGroups = groups.filter(
     (group) => !listedMessageTs.includes(group.messageTs) && group.messageTs !== options.threadTs,
   )
@@ -7947,116 +8035,4 @@ export async function getTokenEmojiNames(botToken: string) {
     expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
   })
   return emojiNames
-}
-
-/**
- * Lists a receipt's boosts in a block at the end of Tipbot's receipt message, one bullet per
- * booster. Returns false when Tipbot cannot edit the message.
- */
-async function updateReceiptBoostList(
-  db: DB.Type,
-  botToken: string,
-  options: {
-    channelId: string
-    lines: string[]
-    messageTs: string
-    providerId: string
-    senderProviderUserIds: string[]
-    threadTs: string
-    workspaceId: string
-  },
-) {
-  // The tipper's own `@Tipbot tip` message also counts as a receipt, but only they can edit it.
-  const mentionBatch = await db
-    .selectFrom('tip_batch')
-    .select('id')
-    .where('workspace_id', '=', options.workspaceId)
-    .where(
-      'idempotency_key',
-      '=',
-      `mention:${options.providerId}:${options.channelId}:${options.messageTs}`,
-    )
-    .executeTakeFirst()
-  if (mentionBatch) return false
-
-  const repliesBody = new URLSearchParams()
-  repliesBody.set('channel', options.channelId)
-  repliesBody.set('inclusive', 'true')
-  repliesBody.set('latest', options.messageTs)
-  repliesBody.set('limit', '100')
-  repliesBody.set('oldest', options.messageTs)
-  repliesBody.set('ts', options.threadTs)
-  const repliesResponse = await getSlack().withBotToken(botToken, () =>
-    fetch(`${env.SLACK_API_URL}/conversations.replies`, {
-      body: repliesBody,
-      headers: { authorization: `Bearer ${botToken}` },
-      method: 'POST',
-    }),
-  )
-  const repliesJson = z.parse(
-    z.object({
-      error: z.string().optional(),
-      messages: z
-        .array(
-          z.object({
-            blocks: z.array(z.unknown()).optional(),
-            text: z.string().optional(),
-            ts: z.string().optional(),
-          }),
-        )
-        .optional(),
-      ok: z.boolean().optional(),
-    }),
-    await repliesResponse.json(),
-  )
-  if (!repliesJson.ok) throw Slack.slackApiError('conversations.replies', repliesJson.error)
-  const message = repliesJson.messages?.find((message) => message.ts === options.messageTs)
-  if (!message) return false
-
-  // Past 10 boosters, the last bullet sums up the rest so the receipt stays short.
-  const boostText = (
-    options.lines.length > 10
-      ? [
-          ...options.lines.slice(0, 9),
-          `• ${formatProviderUserMentionSummary(options.senderProviderUserIds.slice(9))} also boosted`,
-        ]
-      : options.lines
-  ).join('\n')
-  const receiptText = (message.text ?? '').replace(/\n\n• <@[\s\S]*$/, '')
-  const body = new URLSearchParams()
-  body.set(
-    'blocks',
-    JSON.stringify([
-      ...(
-        message.blocks ?? [{ text: { text: receiptText, type: 'mrkdwn' }, type: 'section' }]
-      ).filter((block) => (block as { block_id?: unknown }).block_id !== 'receipt_boosts'),
-      { block_id: 'receipt_boosts', text: { text: boostText, type: 'mrkdwn' }, type: 'section' },
-    ]),
-  )
-  body.set('channel', options.channelId)
-  body.set('text', `${receiptText}\n\n${boostText}`)
-  body.set('ts', options.messageTs)
-  const response = await getSlack().withBotToken(botToken, () =>
-    fetch(`${env.SLACK_API_URL}/chat.update`, {
-      body,
-      headers: { authorization: `Bearer ${botToken}` },
-      method: 'POST',
-    }),
-  )
-  const json = z.parse(
-    z.object({
-      error: z.string().optional(),
-      ok: z.boolean().optional(),
-    }),
-    await response.json(),
-  )
-  if (json.ok) return true
-  if (
-    json.error &&
-    ['cant_update_message', 'edit_window_closed', 'invalid_blocks', 'message_not_found'].includes(
-      json.error,
-    )
-  )
-    return false
-  throw Slack.slackApiError('chat.update', json.error)
 }
