@@ -5326,19 +5326,25 @@ export async function updateReceiptBoosts(
 
   const listedMessageTs = await (async () => {
     // The tipper's own `@Tipbot tip` message also counts as a receipt, but only they can edit it.
+    // D1 binds at most 100 parameters per query, so threads with many receipts query in chunks.
+    const keys = groups.map(
+      (group) => `mention:${providerId}:${options.channelId}:${group.messageTs}`,
+    )
     const mentionKeys = new Set(
       (
-        await db
-          .selectFrom('tip_batch')
-          .select('idempotency_key')
-          .where('workspace_id', '=', options.workspaceId)
-          .where(
-            'idempotency_key',
-            'in',
-            groups.map((group) => `mention:${providerId}:${options.channelId}:${group.messageTs}`),
-          )
-          .execute()
-      ).map((row) => row.idempotency_key),
+        await Promise.all(
+          Array.from({ length: Math.ceil(keys.length / 99) }, (_, index) =>
+            db
+              .selectFrom('tip_batch')
+              .select('idempotency_key')
+              .where('workspace_id', '=', options.workspaceId)
+              .where('idempotency_key', 'in', keys.slice(index * 99, (index + 1) * 99))
+              .execute(),
+          ),
+        )
+      )
+        .flat()
+        .map((row) => row.idempotency_key),
     )
     const body = new URLSearchParams()
     body.set('channel', options.channelId)
