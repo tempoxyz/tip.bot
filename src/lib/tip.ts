@@ -17,10 +17,11 @@ import {
   InsufficientFundsError,
   RpcRequestError,
   TimeoutError,
+  type Transport,
   createClient,
   http,
 } from 'viem'
-import { sendTransactionSync } from 'viem/actions'
+import { sendTransaction, waitForTransactionReceipt } from 'viem/actions'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Account as TempoAccount, Actions, withRelay } from 'viem/tempo'
 import { getNodeError } from 'viem/utils'
@@ -1948,7 +1949,28 @@ async function submitTipBatch(
     }),
   )
   const chain = Tempo.getChain(input.workspace.chain_id)
-  const transport = http(Tempo.getRpcUrl(env, input.workspace.chain_id))
+  // Saves the hash of the signed transaction before broadcasting it, so the cron can settle a tip
+  // whose run stops before the network answers.
+  const transport: Transport = (config) => {
+    const rpc = http(Tempo.getRpcUrl(env, input.workspace.chain_id))(config)
+    return {
+      ...rpc,
+      request: (async (args, options) => {
+        if (
+          args.method === 'eth_sendRawTransaction' ||
+          args.method === 'eth_sendRawTransactionSync'
+        )
+          await db
+            .updateTable('tip_batch')
+            .set({
+              submitted_transaction_hash: Hash.keccak256((args.params as [Hex.Hex])[0]),
+            })
+            .where('id', '=', batchId)
+            .execute()
+        return rpc.request(args, options)
+      }) as typeof rpc.request,
+    }
+  }
   const client = createClient({ chain, transport })
   // Reads the balance while the rows are written; a failed read fails the tip below.
   const balance = Actions.token
@@ -1960,6 +1982,31 @@ async function submitTipBatch(
       (value) => ({ ok: true as const, value }),
       (error: unknown) => ({ error, ok: false as const }),
     )
+  // A tip counts as sent once accepted, but its access key is authorized only once it lands. A tip
+  // sent right after the one that authorized the key waits for that one to land.
+  const authorization =
+    input.accessKeyId &&
+    input.authorizationUsedAt &&
+    Date.now() - Date.parse(input.authorizationUsedAt) < 5 * 60 * 1000 // 5 minutes
+      ? db
+          .selectFrom('tip_batch')
+          .innerJoin('tip', 'tip.batch_id', 'tip_batch.id')
+          .select('tip_batch.transaction_hash')
+          .where('tip.access_key_id', '=', input.accessKeyId)
+          .where('tip_batch.status', '=', 'confirmed')
+          .where('tip_batch.included_at', 'is', null)
+          .executeTakeFirst()
+          .then(async (batch) => {
+            if (!batch?.transaction_hash) return
+            await waitForTransactionReceipt(client, {
+              hash: batch.transaction_hash as `0x${string}`,
+              pollingInterval: 250, // 0.25 seconds
+              timeout: 5_000, // 5 seconds
+            })
+          })
+          // The send below fails on its own if the key is still not authorized.
+          .catch(() => {})
+      : undefined
   try {
     const statements = [
       db.insertInto('tip_batch').values({
@@ -2036,7 +2083,8 @@ async function submitTipBatch(
     if (!balanceResult.ok) throw balanceResult.error
     Timing.mark('balance_ms')
     if (balanceResult.value.amount < BigInt(totalAmount)) throw new InsufficientFundsError()
-    // The receipt needs the token's name; fetch it while the transaction confirms.
+    await authorization
+    // The receipt needs the token's name; fetch it while the transaction is sent.
     const tokenMetadataPromise = Tapimo.getTokenMetadata(
       env,
       input.workspace.chain_id,
@@ -2051,7 +2099,7 @@ async function submitTipBatch(
         token: input.tokenAddress as Address.Address,
       }),
     )
-    const [receipt, feePayer] = await (async () => {
+    const [transactionHash, feePayer] = await (async () => {
       const parameters = {
         account,
         accessList: [
@@ -2081,7 +2129,7 @@ async function submitTipBatch(
             )
           return token
         })()
-        return await sendTransactionSync(client, { ...parameters, feeToken } as never)
+        return await sendTransaction(client, { ...parameters, feeToken } as never)
       }
       const feePayer =
         input.workspace.chain_id === Tempo.chainLookup.localnet
@@ -2093,7 +2141,7 @@ async function submitTipBatch(
 
       try {
         return [
-          await sendTransactionSync(sponsorClient, {
+          await sendTransaction(sponsorClient, {
             ...parameters,
             feePayer,
             // The sponsor pays in OUSD, the default token, not the sender's preferred fee token or
@@ -2109,7 +2157,6 @@ async function submitTipBatch(
         return [await sendAsSender(), 'sender' as const] as const
       }
     })()
-    if (!receipt.transactionHash) throw new Error('Tempo transaction did not return a hash.')
     Timing.mark('sent_ms')
     Timing.set('fee_payer', feePayer)
     const confirmedAt = new Date().toISOString()
@@ -2119,7 +2166,7 @@ async function submitTipBatch(
           .updateTable('tip_batch')
           .set({
             status: 'confirmed',
-            transaction_hash: receipt.transactionHash,
+            transaction_hash: transactionHash,
             updated_at: confirmedAt,
           })
           .where('id', '=', batchId),
@@ -2132,7 +2179,9 @@ async function submitTipBatch(
               db
                 .updateTable('access_key')
                 .set({ authorization_used_at: confirmedAt, updated_at: confirmedAt })
-                .where('id', '=', input.accessKeyId),
+                .where('id', '=', input.accessKeyId)
+                // A tip sent alongside may have recorded the key's first use already.
+                .where('authorization_used_at', 'is', null),
             ]
           : []),
       ].map((statement) => {
@@ -2141,6 +2190,10 @@ async function submitTipBatch(
       }),
     )
     Timing.mark('confirmed_ms')
+    // The receipt goes out once the network accepts the transaction; Chat checks that it lands.
+    // Dynamic imports keep this module loadable in unit tests and out of a cycle with Chat.
+    const { waitUntil } = await import('cloudflare:workers')
+    waitUntil(import('#/chat.ts').then((Chat) => Chat.checkTipBatchInclusion(batchId)))
     const tokenMetadata = await tokenMetadataPromise
     return {
       amount: formatAmount(input.amount),
@@ -2161,7 +2214,7 @@ async function submitTipBatch(
       status: 'sent',
       tokenCurrency: tokenMetadata.currency,
       tokenSymbol: tokenMetadata.symbol,
-      transactionHash: receipt.transactionHash,
+      transactionHash,
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Tip submission failed.'

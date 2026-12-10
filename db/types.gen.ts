@@ -296,6 +296,7 @@ type tip_batch = {
   failure_reason: string | null
   id: string
   idempotency_key: string
+  included_at: string | null
   memo: string | null
   provider: k.Generated<'slack'>
   provider_channel_id: string
@@ -305,6 +306,7 @@ type tip_batch = {
   sender_member_id: string
   source: k.Generated<'command' | 'mention' | 'reaction' | 'migration'>
   status: 'pending' | 'needs_confirmation' | 'submitting' | 'confirmed' | 'failed' | 'canceled'
+  submitted_transaction_hash: string | null
   token_address: string
   total_amount: number
   transaction_hash: string | null

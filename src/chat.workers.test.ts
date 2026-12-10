@@ -5505,6 +5505,56 @@ test('reaction tipping sends default tip and updates aggregate thread reply', as
   )
 })
 
+test('reaction tip summary drops a tip whose transaction never lands', async () => {
+  await connectTipAccounts()
+  const channelId = await createSlackTestChannel('rf')
+  const message = await memberSlack.chat.postMessage({ channel: channelId, text: 'nice work' })
+  if (!message.ts) throw new Error('Expected Slack message timestamp.')
+  await postSlackReaction({
+    channelId,
+    messageTs: message.ts,
+    reaction: 'money_with_wings',
+    userId: Constants.slack.adminUserId,
+  })
+  const batch = await db
+    .selectFrom('tip_batch')
+    .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
+    .select(['tip_batch.id', 'tip_batch.included_at'])
+    .where('workspace.provider_id', '=', providerId)
+    .executeTakeFirstOrThrow()
+  // Waits for the background check, which would otherwise record the real transaction landing.
+  await expect
+    .poll(
+      async () =>
+        (
+          await db
+            .selectFrom('tip_batch')
+            .select('included_at')
+            .where('id', '=', batch.id)
+            .executeTakeFirstOrThrow()
+        ).included_at,
+      { timeout: 10_000 }, // 10 seconds
+    )
+    .not.toBeNull()
+  // Stands in for a transaction the network accepted six minutes ago that never landed.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      transaction_hash: `0x${'cd'.repeat(32)}`,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', batch.id)
+    .execute()
+
+  await Chat.checkTipBatches()
+
+  const replies = await slack.conversations.replies({ channel: channelId, ts: message.ts })
+  expect(replies.messages?.slice(1).map((reply) => reply.text)).toEqual([
+    `<@${Constants.slack.adminUserId}>'s tip to <@${Constants.slack.memberUserId}> didn't go through. Nothing was sent.`,
+  ])
+})
+
 test('reaction tip summary shows the default token emoji when the workspace has it', async () => {
   // A bot token no other test uses, so the token emoji cache misses and emoji.list runs.
   await Chat.getSlack().setInstallation(providerId, {
@@ -7230,6 +7280,237 @@ test('receipt boost lists threaded receipt boosts on the receipt', async () => {
     ),
   ).toBe(false)
   expect(boostThread).toBeUndefined()
+}, 20_000) // 20 seconds
+
+test('/tip receipt turns into a failure notice when its transaction never lands', async () => {
+  const connected = await connectTipAccounts()
+
+  const response = await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const receiptTs = await findSlackMessageTs(
+    `<@${Constants.slack.adminUserId}> tipped <@${Constants.slack.memberUserId}> $0.001 · Receipt`,
+  )
+  const batchQuery = db
+    .selectFrom('tip_batch')
+    .select(['id', 'included_at', 'status', 'transaction_hash'])
+    .where('workspace_id', '=', connected.workspace.id)
+  // The background check records when the accepted transaction lands.
+  await expect
+    .poll(async () => (await batchQuery.executeTakeFirstOrThrow()).included_at, {
+      timeout: 10_000, // 10 seconds
+    })
+    .not.toBeNull()
+  const batch = await batchQuery.executeTakeFirstOrThrow()
+  // Stands in for a transaction the network accepted six minutes ago that never landed.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      transaction_hash: `0x${'ab'.repeat(32)}`,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', batch.id)
+    .execute()
+
+  await Chat.checkTipBatches()
+
+  const history = await slack.conversations.history({ channel: Constants.slack.channelId })
+  expect(response.status).toBe(200)
+  expect(await batchQuery.executeTakeFirstOrThrow()).toMatchObject({
+    included_at: null,
+    status: 'failed',
+    transaction_hash: null,
+  })
+  expect(
+    await db
+      .selectFrom('tip')
+      .select(['confirmed_at', 'failure_reason'])
+      .where('batch_id', '=', batch.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ confirmed_at: null, failure_reason: 'Tempo transaction expired before it landed.' })
+  // No other accepted tip carried the key's authorization, so the next tip sends it again.
+  expect(
+    await db
+      .selectFrom('access_key')
+      .select('authorization_used_at')
+      .where('id', '=', connected.accessKey.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ authorization_used_at: null })
+  expect(history.messages?.find((message) => message.ts === receiptTs)?.text).toBe(
+    `<@${Constants.slack.adminUserId}>'s tip to <@${Constants.slack.memberUserId}> didn't go through. Nothing was sent.`,
+  )
+}, 20_000) // 20 seconds
+
+test('receipt drops a boost whose transaction never lands', async () => {
+  await connectTipAccounts()
+  await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const receiptText = `<@${Constants.slack.adminUserId}> tipped <@${Constants.slack.memberUserId}> $0.001 · Receipt`
+  const receiptTs = await findSlackMessageTs(receiptText)
+  await postSlackReaction({
+    messageTs: receiptTs,
+    reaction: '+',
+    userId: Constants.slack.adminUserId,
+  })
+  const boostQuery = db
+    .selectFrom('tip_batch')
+    .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
+    .select(['tip_batch.id', 'tip_batch.included_at'])
+    .where('workspace.provider_id', '=', providerId)
+    .where('tip_batch.idempotency_key', 'like', `${Chat.receiptBoostIdempotencyPrefix}%`)
+  // Waits for the background check, which would otherwise record the real transaction landing.
+  await expect
+    .poll(async () => (await boostQuery.executeTakeFirst())?.included_at, { timeout: 10_000 }) // 10 seconds
+    .toBeTruthy()
+  await expect
+    .poll(
+      async () =>
+        (await slack.conversations.history({ channel: Constants.slack.channelId })).messages?.find(
+          (message) => message.ts === receiptTs,
+        )?.text,
+      { timeout: 10_000 }, // 10 seconds
+    )
+    .toContain('boosted')
+  // Stands in for a boost the network accepted six minutes ago that never landed.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      transaction_hash: `0x${'ef'.repeat(32)}`,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', (await boostQuery.executeTakeFirstOrThrow()).id)
+    .execute()
+
+  await Chat.checkTipBatches()
+
+  const history = await slack.conversations.history({ channel: Constants.slack.channelId })
+  expect(history.messages?.find((message) => message.ts === receiptTs)?.text).toBe(receiptText)
+}, 30_000) // 30 seconds
+
+test('a dropped tip keeps its access key authorized when a reverted tip carried the authorization', async () => {
+  const connected = await connectTipAccounts()
+  await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const sent = await db
+    .selectFrom('tip_batch')
+    .selectAll()
+    .where('workspace_id', '=', connected.workspace.id)
+    .executeTakeFirstOrThrow()
+  await expect
+    .poll(
+      async () =>
+        (
+          await db
+            .selectFrom('tip_batch')
+            .select('included_at')
+            .where('id', '=', sent.id)
+            .executeTakeFirstOrThrow()
+        ).included_at,
+      { timeout: 10_000 }, // 10 seconds
+    )
+    .not.toBeNull()
+  // Stands in for an earlier tip on the same key that landed but reverted.
+  const tip = await db
+    .selectFrom('tip')
+    .selectAll()
+    .where('batch_id', '=', sent.id)
+    .executeTakeFirstOrThrow()
+  const revertedAt = new Date().toISOString()
+  await db
+    .insertInto('tip_batch')
+    .values({
+      ...sent,
+      failure_reason: 'Tempo transaction reverted.',
+      id: Nanoid.generate(),
+      idempotency_key: `${sent.idempotency_key}:reverted`,
+      included_at: revertedAt,
+      status: 'failed',
+      transaction_hash: null,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+    .then((reverted) =>
+      db
+        .insertInto('tip')
+        .values({
+          ...tip,
+          batch_id: reverted.id,
+          confirmed_at: null,
+          failed_at: revertedAt,
+          failure_reason: 'Tempo transaction reverted.',
+          id: Nanoid.generate(),
+          idempotency_key: `${tip.idempotency_key}:reverted`,
+        })
+        .execute(),
+    )
+  // Stands in for the next tip on the key being accepted six minutes ago and never landing.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      transaction_hash: `0x${'12'.repeat(32)}`,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', sent.id)
+    .execute()
+
+  await Chat.checkTipBatches()
+
+  expect(
+    await db
+      .selectFrom('tip_batch')
+      .select('status')
+      .where('id', '=', sent.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ status: 'failed' })
+  expect(
+    await db
+      .selectFrom('access_key')
+      .select('authorization_used_at')
+      .where('id', '=', connected.accessKey.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ authorization_used_at: expect.any(String) })
+}, 20_000) // 20 seconds
+
+test('cron confirms a tip a cut-off run sent by the hash it saved first', async () => {
+  const connected = await connectTipAccounts()
+  await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const batchQuery = db
+    .selectFrom('tip_batch')
+    .select(['id', 'included_at', 'status', 'submitted_transaction_hash', 'transaction_hash'])
+    .where('workspace_id', '=', connected.workspace.id)
+  await expect
+    .poll(async () => (await batchQuery.executeTakeFirstOrThrow()).included_at, {
+      timeout: 10_000, // 10 seconds
+    })
+    .not.toBeNull()
+  const sent = await batchQuery.executeTakeFirstOrThrow()
+  // Stands in for a run that broadcast six minutes ago and stopped before recording the result.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      status: 'submitting',
+      transaction_hash: null,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', sent.id)
+    .execute()
+  await db.updateTable('tip').set({ confirmed_at: null }).where('batch_id', '=', sent.id).execute()
+
+  await Chat.checkTipBatches()
+
+  expect(sent.submitted_transaction_hash).toBe(sent.transaction_hash)
+  expect(await batchQuery.executeTakeFirstOrThrow()).toMatchObject({
+    included_at: expect.any(String),
+    status: 'confirmed',
+    transaction_hash: sent.transaction_hash,
+  })
+  expect(
+    await db
+      .selectFrom('tip')
+      .select('confirmed_at')
+      .where('batch_id', '=', sent.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ confirmed_at: expect.any(String) })
 }, 20_000) // 20 seconds
 
 test('receipt boost uses backfilled missing receipt row', async () => {

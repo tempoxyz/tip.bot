@@ -18,8 +18,13 @@ import * as chat from 'chat'
 import { env } from 'cloudflare:workers'
 import { sql } from 'kysely'
 import { Address, Hash, Hex } from 'ox'
-import { createClient, http } from 'viem'
-import { sendTransactionSync } from 'viem/actions'
+import {
+  createClient,
+  http,
+  TransactionReceiptNotFoundError,
+  WaitForTransactionReceiptTimeoutError,
+} from 'viem'
+import { getTransactionReceipt, sendTransactionSync, waitForTransactionReceipt } from 'viem/actions'
 import { privateKeyToAccount } from 'viem/accounts'
 import { Actions } from 'viem/tempo'
 import { z } from 'zod'
@@ -2687,6 +2692,8 @@ type ParsedTipBatch = NonNullable<ReturnType<typeof Tip.parseTipBatchText>>
 
 export const reactionTipIdempotencyPrefix = 'reaction:'
 export const receiptBoostIdempotencyPrefix = 'boost:'
+// Tempo drops an expiring-nonce transaction that has not landed within about 270 seconds.
+const tipTransactionExpiryMs = 5 * 60 * 1000 // 5 minutes
 const receiptBoostReaction = getReceiptBoostReaction(env.HOST)
 // Workspace `tipbot_*` custom emoji names by bot token, refreshed after 10 minutes
 const tokenEmojiCache = new Map<string, { emojiNames: ReadonlySet<string>; expiresAt: number }>()
@@ -4830,6 +4837,7 @@ async function sendTipRaffleEscrowPayout(
     await db
       .updateTable('tip_batch')
       .set({
+        included_at: new Date().toISOString(),
         status: 'confirmed',
         transaction_hash: receipt.transactionHash,
         updated_at: new Date().toISOString(),
@@ -5262,6 +5270,8 @@ export async function updateReactionTipAggregate(
   providerId: string,
   options: {
     channelId: string
+    /** Replaces the summary when no tip is left to list, such as after the only tip failed. */
+    emptyText?: string
     threadTs: string
     workspaceId: string
   },
@@ -5269,13 +5279,14 @@ export async function updateReactionTipAggregate(
   const db = DB.create(env.DB)
   const installation = await getSlack().getInstallation(providerId)
   if (!installation) return
-  const text = await reactionTipAggregateText(db, {
-    channelId: options.channelId,
-    emojiNames: await getTokenEmojiNames(installation.botToken),
-    providerId,
-    threadTs: options.threadTs,
-    workspaceId: options.workspaceId,
-  })
+  const text =
+    (await reactionTipAggregateText(db, {
+      channelId: options.channelId,
+      emojiNames: await getTokenEmojiNames(installation.botToken),
+      providerId,
+      threadTs: options.threadTs,
+      workspaceId: options.workspaceId,
+    })) || options.emptyText
   if (!text) return
   const existing = await db
     .selectFrom('reaction_tip_thread')
@@ -5398,8 +5409,8 @@ export async function updateReceiptBoosts(
     .where('tip_batch.status', '=', 'confirmed')
     .where('tip_batch.transaction_hash', 'is not', null)
     .orderBy('tip_batch.created_at', 'asc')
+  // With no boosts left, such as after a failed one, this still clears the lists that showed it.
   const rows = await rowsQuery.execute()
-  if (rows.length === 0) return []
 
   const installation = await getSlack().getInstallation(providerId)
   if (!installation) return []
@@ -5442,7 +5453,6 @@ export async function updateReceiptBoosts(
       tokenAddress: string
     }>,
   )
-  if (groups.length === 0) return []
 
   const listedMessageTs = await (async () => {
     // The tipper's own `@Tipbot tip` message also counts as a receipt, but only they can edit it.
@@ -5546,6 +5556,31 @@ export async function updateReceiptBoosts(
       )
       // Messages Tipbot cannot edit, and failed edits, fall back to the reply.
       if (updateJson.ok) listedMessageTs.push(group.messageTs)
+    }
+    // Receipts whose boosts all failed drop their boost section.
+    for (const message of json.messages ?? []) {
+      if (!message.ts || groups.some((group) => group.messageTs === message.ts)) continue
+      const receiptText = (message.text ?? '').replace(/\n\n• <@[\s\S]*$/, '')
+      if (receiptText === message.text) continue
+      const updateBody = new URLSearchParams()
+      updateBody.set(
+        'blocks',
+        JSON.stringify(
+          (
+            message.blocks ?? [{ text: { text: receiptText, type: 'mrkdwn' }, type: 'section' }]
+          ).filter((block) => (block as { block_id?: unknown }).block_id !== 'receipt_boosts'),
+        ),
+      )
+      updateBody.set('channel', options.channelId)
+      updateBody.set('text', receiptText)
+      updateBody.set('ts', message.ts)
+      await getSlack().withBotToken(installation.botToken, () =>
+        fetch(`${env.SLACK_API_URL}/chat.update`, {
+          body: updateBody,
+          headers: { authorization: `Bearer ${installation.botToken}` },
+          method: 'POST',
+        }),
+      )
     }
     return listedMessageTs
   })()
@@ -7625,6 +7660,165 @@ export async function recordSlackReceiptMessageForTransaction(
   })
 }
 
+/**
+ * Checks that a tip batch the network accepted landed in a block and records when it did. Runs in
+ * the background right after acceptance. From the cron, it also marks a batch whose transaction
+ * reverted or expired unseen as failed and corrects its Slack receipt.
+ */
+export async function checkTipBatchInclusion(
+  batchId: string,
+  options: { wait: boolean } = { wait: true },
+) {
+  const db = DB.create(env.DB)
+  const batch = await db
+    .selectFrom('tip_batch')
+    .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
+    .select([
+      'tip_batch.included_at',
+      'tip_batch.status',
+      'tip_batch.transaction_hash',
+      'tip_batch.updated_at',
+      'workspace.chain_id',
+    ])
+    .where('tip_batch.id', '=', batchId)
+    .executeTakeFirst()
+  if (!batch || batch.status !== 'confirmed' || batch.included_at || !batch.transaction_hash) return
+  const client = createClient({
+    chain: Tempo.getChain(batch.chain_id),
+    transport: http(Tempo.getRpcUrl(env, batch.chain_id)),
+  })
+  const hash = batch.transaction_hash as `0x${string}`
+  const receipt = await (
+    options.wait
+      ? waitForTransactionReceipt(client, {
+          hash,
+          pollingInterval: 500, // 0.5 seconds
+          timeout: 20_000, // 20 seconds; the cron checks later
+        })
+      : getTransactionReceipt(client, { hash })
+  ).catch((error: unknown) => {
+    if (
+      error instanceof TransactionReceiptNotFoundError ||
+      error instanceof WaitForTransactionReceiptTimeoutError
+    )
+      return null
+    throw error
+  })
+  if (receipt?.status === 'success') {
+    const includedAt = new Date().toISOString()
+    await db
+      .updateTable('tip_batch')
+      .set({ included_at: includedAt, updated_at: includedAt })
+      .where('id', '=', batchId)
+      .where('included_at', 'is', null)
+      .execute()
+    return
+  }
+  // Only the cron fails a batch, at least 30 seconds after acceptance, so the request that posts
+  // the receipt has recorded its message by then.
+  if (options.wait) return
+  // An expiring-nonce transaction that has not landed within its validity window never will.
+  if (!receipt && Date.now() - Date.parse(batch.updated_at) < tipTransactionExpiryMs) return
+  const failedAt = new Date().toISOString()
+  const failureReason = receipt
+    ? 'Tempo transaction reverted.'
+    : 'Tempo transaction expired before it landed.'
+  const failed = await db
+    .updateTable('tip_batch')
+    .set({
+      failure_reason: failureReason,
+      // A reverted transaction still landed in a block, and with it any key authorization it carried.
+      included_at: receipt ? failedAt : null,
+      status: 'failed',
+      transaction_hash: null,
+      updated_at: failedAt,
+    })
+    .where('id', '=', batchId)
+    .where('status', '=', 'confirmed')
+    .where('included_at', 'is', null)
+    .executeTakeFirst()
+  if (!failed.numUpdatedRows) return
+  // A transaction that never landed never used the access key's authorization either, unless
+  // another batch that was accepted or landed, even reverted, carried it.
+  if (!receipt)
+    await db
+      .updateTable('access_key')
+      .set({ authorization_used_at: null, updated_at: failedAt })
+      .where(
+        'id',
+        'in',
+        db
+          .selectFrom('tip')
+          .select('access_key_id')
+          .where('batch_id', '=', batchId)
+          .where('access_key_id', 'is not', null)
+          .$narrowType<{ access_key_id: string }>(),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('tip')
+              .innerJoin('tip_batch', 'tip_batch.id', 'tip.batch_id')
+              .select('tip.id')
+              .whereRef('tip.access_key_id', '=', 'access_key.id')
+              .where((eb) =>
+                eb.or([
+                  eb('tip_batch.status', '=', 'confirmed'),
+                  eb('tip_batch.included_at', 'is not', null),
+                ]),
+              ),
+          ),
+        ),
+      )
+      .execute()
+  await db
+    .updateTable('tip')
+    .set({
+      confirmed_at: null,
+      failed_at: failedAt,
+      failure_reason: failureReason,
+      updated_at: failedAt,
+    })
+    .where('batch_id', '=', batchId)
+    .execute()
+  await notifyFailedTipBatch(db, batchId)
+}
+
+/**
+ * Backstops the background inclusion checks, which a Worker can cut off, and fails batches a
+ * cut-off run left submitting past their transaction's validity window.
+ */
+export async function checkTipBatches() {
+  const db = DB.create(env.DB)
+  const accepted = await db
+    .selectFrom('tip_batch')
+    .select('id')
+    .where('status', '=', 'confirmed')
+    .where('included_at', 'is', null)
+    .where('updated_at', '<', new Date(Date.now() - 30_000).toISOString()) // 30 seconds
+    .orderBy('updated_at', 'asc')
+    .limit(50)
+    .execute()
+  for (const batch of accepted)
+    await checkTipBatchInclusion(batch.id, { wait: false }).catch((error: unknown) => {
+      console.error(`Tip batch ${batch.id} inclusion check failed:`, error)
+    })
+
+  const stale = await db
+    .selectFrom('tip_batch')
+    .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
+    .select(['tip_batch.id', 'tip_batch.submitted_transaction_hash', 'workspace.chain_id'])
+    .where('tip_batch.status', '=', 'submitting')
+    .where('tip_batch.updated_at', '<', new Date(Date.now() - tipTransactionExpiryMs).toISOString())
+    .limit(50)
+    .execute()
+  for (const batch of stale)
+    await settleStaleTipBatch(db, batch).catch((error: unknown) => {
+      console.error(`Stale tip batch ${batch.id} check failed:`, error)
+    })
+}
+
 export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.PendingTipClaimResult) {
   const installation = await getSlack().getInstallation(result.pendingTip.provider_id)
   if (!installation) return
@@ -8170,4 +8364,180 @@ export async function getTokenEmojiNames(botToken: string) {
     expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
   })
   return emojiNames
+}
+
+async function notifyFailedTipBatch(db: DB.Type, batchId: string) {
+  const batch = await db
+    .selectFrom('tip_batch')
+    .innerJoin('member as sender', 'sender.id', 'tip_batch.sender_member_id')
+    .select([
+      'sender.provider_user_id as sender_provider_user_id',
+      'tip_batch.idempotency_key',
+      'tip_batch.provider_channel_id',
+      'tip_batch.provider_id',
+      'tip_batch.provider_thread_id',
+      'tip_batch.source',
+      'tip_batch.workspace_id',
+    ])
+    .where('tip_batch.id', '=', batchId)
+    .executeTakeFirstOrThrow()
+  const recipients = await db
+    .selectFrom('tip')
+    .innerJoin('member as recipient', 'recipient.id', 'tip.recipient_member_id')
+    .select('recipient.provider_user_id')
+    .where('tip.batch_id', '=', batchId)
+    .orderBy('tip.created_at', 'asc')
+    .execute()
+  const recipientMentions = formatProviderUserMentionSummary(
+    recipients.map((recipient) => recipient.provider_user_id),
+  )
+  const channelId = batch.provider_channel_id.replace(/^slack:/, '')
+  const text = `<@${batch.sender_provider_user_id}>'s tip to ${recipientMentions} didn't go through. Nothing was sent.`
+  await getChat().initialize()
+  // Boosts are reaction tips too. Their receipts list them, and their own replies or private
+  // notes are corrected below like any receipt.
+  const isBoost = isReceiptBoostIdempotencyKey(batch.idempotency_key)
+  if (isBoost && batch.provider_thread_id)
+    await updateReceiptBoosts(batch.provider_id, {
+      channelId,
+      threadTs: batch.provider_thread_id,
+      workspaceId: batch.workspace_id,
+    })
+  if (!isBoost && batch.source === 'reaction') {
+    // Reaction tips to connected members carry no thread, so the reaction records it. Queued
+    // reaction tips sent after their recipient connects carry it on the batch.
+    const reactionTip = await db
+      .selectFrom('reaction_tip')
+      .select(['channel_id', 'thread_ts'])
+      .where('workspace_id', '=', batch.workspace_id)
+      .where('idempotency_key', '=', batch.idempotency_key)
+      .executeTakeFirst()
+    const threadTs = reactionTip?.thread_ts ?? batch.provider_thread_id
+    if (threadTs)
+      await updateReactionTipAggregate(batch.provider_id, {
+        channelId: reactionTip?.channel_id ?? channelId,
+        emptyText: text,
+        threadTs,
+        workspaceId: batch.workspace_id,
+      })
+    return
+  }
+  const messages = await db
+    .selectFrom('tip_receipt_message')
+    .select(['channel_id', 'message_ts'])
+    .where('tip_batch_id', '=', batchId)
+    .execute()
+  // A private receipt cannot be edited, so the sender gets one private follow-up instead.
+  if (messages.length === 0) {
+    const body = new URLSearchParams()
+    body.set('text', `Your tip to ${recipientMentions} didn't go through. Nothing was sent.`)
+    await postSlackPrivateReply(batch.provider_id, channelId, batch.sender_provider_user_id, body, {
+      threadTs: batch.provider_thread_id ?? undefined,
+    })
+    return
+  }
+  const installation = await getSlack().getInstallation(batch.provider_id)
+  if (!installation) return
+  for (const message of messages) {
+    const body = new URLSearchParams()
+    body.set('blocks', JSON.stringify([{ text: { text, type: 'mrkdwn' }, type: 'section' }]))
+    body.set('channel', message.channel_id)
+    body.set('text', text)
+    body.set('ts', message.message_ts)
+    const response = await getSlack().withBotToken(installation.botToken, () =>
+      fetch(`${env.SLACK_API_URL}/chat.update`, {
+        body,
+        headers: { authorization: `Bearer ${installation.botToken}` },
+        method: 'POST',
+      }),
+    )
+    const json = z.parse(
+      z.object({ error: z.string().optional(), ok: z.boolean().optional() }),
+      await response.json(),
+    )
+    // The receipt index can point at the tipper's own message, which Tipbot cannot edit.
+    if (!json.ok) console.error('Failed to update failed tip receipt:', json.error)
+  }
+}
+
+/**
+ * Settles a batch that a cut-off run left submitting past its transaction's validity window. It
+ * landed if the hash saved before broadcasting has a successful receipt, and failed otherwise.
+ */
+async function settleStaleTipBatch(
+  db: DB.Type,
+  batch: { chain_id: number; id: string; submitted_transaction_hash: string | null },
+) {
+  const receipt = batch.submitted_transaction_hash
+    ? await getTransactionReceipt(
+        createClient({
+          chain: Tempo.getChain(batch.chain_id),
+          transport: http(Tempo.getRpcUrl(env, batch.chain_id)),
+        }),
+        { hash: batch.submitted_transaction_hash as `0x${string}` },
+      ).catch((error: unknown) => {
+        if (error instanceof TransactionReceiptNotFoundError) return null
+        throw error
+      })
+    : null
+  const now = new Date().toISOString()
+  // A landed transaction, even a reverted one, carried the key's authorization if the key had not
+  // been used yet.
+  if (receipt)
+    await db
+      .updateTable('access_key')
+      .set({ authorization_used_at: now, updated_at: now })
+      .where(
+        'id',
+        'in',
+        db
+          .selectFrom('tip')
+          .select('access_key_id')
+          .where('batch_id', '=', batch.id)
+          .where('access_key_id', 'is not', null)
+          .$narrowType<{ access_key_id: string }>(),
+      )
+      .where('authorization_used_at', 'is', null)
+      .execute()
+  if (receipt?.status === 'success') {
+    const confirmed = await db
+      .updateTable('tip_batch')
+      .set({
+        included_at: now,
+        status: 'confirmed',
+        transaction_hash: receipt.transactionHash,
+        updated_at: now,
+      })
+      .where('id', '=', batch.id)
+      .where('status', '=', 'submitting')
+      .executeTakeFirst()
+    if (!confirmed.numUpdatedRows) return
+    await db
+      .updateTable('tip')
+      .set({ confirmed_at: now, updated_at: now })
+      .where('batch_id', '=', batch.id)
+      .execute()
+    return
+  }
+  const failureReason = receipt
+    ? 'Tempo transaction reverted.'
+    : 'Tip submission stopped before the network accepted it.'
+  const failed = await db
+    .updateTable('tip_batch')
+    .set({
+      failure_reason: failureReason,
+      // A reverted transaction still landed in a block, and with it any key authorization it carried.
+      included_at: receipt ? now : null,
+      status: 'failed',
+      updated_at: now,
+    })
+    .where('id', '=', batch.id)
+    .where('status', '=', 'submitting')
+    .executeTakeFirst()
+  if (!failed.numUpdatedRows) return
+  await db
+    .updateTable('tip')
+    .set({ failed_at: now, failure_reason: failureReason, updated_at: now })
+    .where('batch_id', '=', batch.id)
+    .execute()
 }
