@@ -1579,12 +1579,15 @@ async function confirmPayment(
             .executeTakeFirst()
           if (!receipt) return
 
-          if (receipt.thread_ts !== receipt.message_ts) {
-            await Chat.updateReceiptBoostAggregate(data.payload.providerId, {
-              channelId,
-              threadTs: receipt.thread_ts,
-              workspaceId,
-            })
+          const listedMessageTs = await Chat.updateReceiptBoosts(data.payload.providerId, {
+            channelId,
+            threadTs: receipt.thread_ts,
+            workspaceId,
+          })
+          if (
+            receipt.thread_ts !== receipt.message_ts ||
+            listedMessageTs.includes(receipt.message_ts)
+          ) {
             if (data.payload.skippedRecipients?.length) {
               const skippedBody = new URLSearchParams()
               const recipientCount = data.payload.recipients?.length ?? 1

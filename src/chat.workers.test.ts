@@ -7048,7 +7048,7 @@ test('plus reaction on original app mention reports insufficient funds', async (
   fetchSpy.mockRestore()
 }, 20_000) // 20 seconds
 
-test('receipt boost aggregates threaded receipt boosts', async () => {
+test('receipt boost lists threaded receipt boosts on the receipt', async () => {
   const connected = await connectTipAccounts()
   const secondRecipientAccount = await factory.account.insert({})
   const boosterMember = await insertMember({
@@ -7102,100 +7102,89 @@ test('receipt boost aggregates threaded receipt boosts', async () => {
     token_address: Tempo.addressLookup.pathUsd,
     workspace_id: connected.workspace.id,
   })
-  await factory.tip_batch.insert({
-    amount_each: 1000,
-    idempotency_key: `${Chat.receiptBoostIdempotencyPrefix.replace(/:$/, '')}:${connected.workspace.id}:${Constants.slack.channelId}:${receiptTs}:${connected.senderMember.id}`,
-    provider: 'slack',
-    provider_channel_id: Constants.slack.channelId,
-    provider_id: providerId,
-    provider_thread_id: parentTs,
-    recipient_count: 1,
-    sender_member_id: connected.senderMember.id,
-    source: 'reaction',
-    status: 'confirmed',
-    token_address: Tempo.addressLookup.pathUsd,
-    total_amount: 1000,
-    transaction_hash: `0x${'1'.repeat(64)}`,
+  // A reply posted before boosts moved onto Tipbot's receipts
+  const staleReply = await slack.chat.postMessage({
+    channel: Constants.slack.channelId,
+    text: 'Boosts received in this thread:',
+    thread_ts: parentTs,
+  })
+  if (!staleReply.ts) throw new Error('Expected stale boost reply timestamp.')
+  await factory.receipt_boost_thread.insert({
+    channel_id: Constants.slack.channelId,
+    reply_ts: staleReply.ts,
+    thread_ts: parentTs,
     workspace_id: connected.workspace.id,
   })
-  await factory.tip_batch.insert({
-    amount_each: 1000,
-    idempotency_key: `${Chat.receiptBoostIdempotencyPrefix.replace(/:$/, '')}:${connected.workspace.id}:${Constants.slack.channelId}:${receiptTs}:${boosterMember.id}`,
-    provider: 'slack',
-    provider_channel_id: Constants.slack.channelId,
-    provider_id: providerId,
-    provider_thread_id: parentTs,
-    recipient_count: 1,
-    sender_member_id: boosterMember.id,
-    source: 'reaction',
-    status: 'confirmed',
-    token_address: Tempo.addressLookup.pathUsd,
-    total_amount: 1000,
-    transaction_hash: `0x${'2'.repeat(64)}`,
-    workspace_id: connected.workspace.id,
-  })
-  await Chat.updateReceiptBoostAggregate(providerId, {
+  const boostHash = (index: number) => `0x${(index + 1).toString(16).padStart(64, '0')}`
+  const boostReceipt = (index: number) =>
+    `<${Tempo.formatTxLink(connected.workspace.chain_id, boostHash(index))}|Receipt>`
+  const extraBoosters = await Promise.all(
+    Array.from({ length: 9 }, async (_value, index) =>
+      insertMember({
+        account_id: (await factory.account.insert({})).id,
+        provider_user_id: `UBOOST${index}`,
+        workspace_id: connected.workspace.id,
+      }),
+    ),
+  )
+  for (const [index, booster] of [
+    connected.senderMember,
+    boosterMember,
+    ...extraBoosters,
+  ].entries())
+    await factory.tip_batch.insert({
+      amount_each: 1000,
+      created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      idempotency_key: `${Chat.receiptBoostIdempotencyPrefix.replace(/:$/, '')}:${connected.workspace.id}:${Constants.slack.channelId}:${receiptTs}:${booster.id}`,
+      provider: 'slack',
+      provider_channel_id: Constants.slack.channelId,
+      provider_id: providerId,
+      provider_thread_id: parentTs,
+      recipient_count: 1,
+      sender_member_id: booster.id,
+      source: 'reaction',
+      status: 'confirmed',
+      token_address: Tempo.addressLookup.pathUsd,
+      total_amount: 1000,
+      transaction_hash: boostHash(index),
+      workspace_id: connected.workspace.id,
+    })
+  const listedMessageTs = await Chat.updateReceiptBoosts(providerId, {
     channelId: Constants.slack.channelId,
     threadTs: parentTs,
     workspaceId: connected.workspace.id,
   })
-  expect(tipResponse.status).toBe(200)
-  await expect
-    .poll(
-      async () => {
-        const replies = await slack.conversations.replies({
-          channel: Constants.slack.channelId,
-          ts: parentTs,
-        })
-        return (
-          replies.messages?.find((message) =>
-            message.text?.startsWith('Boosts received in this thread:'),
-          )?.text ?? ''
-        )
-      },
-      { timeout: 5_000 }, // 5 seconds
-    )
-    .toContain(`• <@${unconnectedProviderUserId}> boosted · <`)
-  const aggregateReplies = await slack.conversations.replies({
+  const threadReplies = await slack.conversations.replies({
     channel: Constants.slack.channelId,
     ts: parentTs,
   })
-  const aggregate = aggregateReplies.messages?.find((message) =>
-    message.text?.startsWith('Boosts received in this thread:'),
-  )
-  if (!aggregate?.ts || !aggregate.text) throw new Error('Expected boost aggregate reply.')
-  const ignoredResponse = await postSlackReaction({
-    eventTs: `${aggregate.ts}-boost-ignored`,
-    messageTs: aggregate.ts,
-    reaction: '+',
-    userId: Constants.slack.adminUserId,
-  })
-  const boostCount = await db
-    .selectFrom('tip_batch')
-    .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
-    .select(({ fn }) => fn.count<number>('tip_batch.id').as('count'))
-    .where('workspace.provider_id', '=', providerId)
-    .where('tip_batch.idempotency_key', 'like', `${Chat.receiptBoostIdempotencyPrefix}%`)
-    .executeTakeFirstOrThrow()
+  const receiptText = threadReplies.messages?.find((message) => message.ts === receiptTs)?.text
+  const boostThread = await db
+    .selectFrom('receipt_boost_thread')
+    .select('id')
+    .where('workspace_id', '=', connected.workspace.id)
+    .executeTakeFirst()
 
-  expect(ignoredResponse.status).toBe(200)
-  expect(aggregate.text).toContain('Boosts received in this thread:')
-  expect(aggregate.text).toContain(
-    `<@${Constants.slack.memberUserId}> <@${unconnectedProviderUserId}> received boosts on <slack://channel?team=${providerId}&id=${Constants.slack.channelId}&message=${receiptTs}|this message> $0.001 each:`,
-  )
-  expect(aggregate.text).toContain(`• <@${Constants.slack.adminUserId}> boosted · <`)
-  expect(aggregate.text).toContain(`• <@${unconnectedProviderUserId}> boosted · <`)
+  expect(tipResponse.status).toBe(200)
+  expect(listedMessageTs).toEqual([receiptTs])
+  expect(receiptText?.split('\n\n')).toEqual([
+    `<@${Constants.slack.adminUserId}> tipped <@${Constants.slack.memberUserId}> $0.001 · Receipt`,
+    [
+      `• <@${Constants.slack.adminUserId}> boosted · ${boostReceipt(0)}`,
+      `• <@${unconnectedProviderUserId}> boosted · ${boostReceipt(1)}`,
+      ...Array.from(
+        { length: 7 },
+        (_value, index) => `• <@UBOOST${index}> boosted · ${boostReceipt(index + 2)}`,
+      ),
+      '• <@UBOOST7> <@UBOOST8> also boosted',
+    ].join('\n'),
+  ])
   expect(
-    aggregateReplies.messages?.filter((message) =>
+    threadReplies.messages?.some((message) =>
       message.text?.startsWith('Boosts received in this thread:'),
     ),
-  ).toHaveLength(1)
-  expect(
-    aggregateReplies.messages?.some((message) =>
-      message.text?.startsWith(`<@${Constants.slack.adminUserId}> boosted`),
-    ),
   ).toBe(false)
-  expect(boostCount.count).toBe(2)
+  expect(boostThread).toBeUndefined()
 }, 20_000) // 20 seconds
 
 test('receipt boost uses backfilled missing receipt row', async () => {
@@ -7537,7 +7526,7 @@ test('receipt boost confirms after approval', async () => {
   fetchSpy.mockRestore()
 }, 20_000) // 20 seconds
 
-test('threaded receipt boost confirms into aggregate after approval', async () => {
+test('threaded receipt boost lists on the receipt after approval', async () => {
   const fetchSpy = vi.spyOn(globalThis, 'fetch')
   const connected = await connectTipAccounts()
   const parent = await memberSlack.chat.postMessage({
@@ -7605,12 +7594,12 @@ test('threaded receipt boost confirms into aggregate after approval', async () =
   expect(confirmationJson).toMatchObject({ kind: 'onetime_payment' })
   expect(confirmResponse.status).toBe(200)
   await expect(confirmResponse.json()).resolves.toMatchObject({ ok: true })
-  await expectSlackThreadMessage(parentTs, 'Boosts received in this thread:', { wait: true })
   await expectSlackThreadMessage(
     parentTs,
-    `<@${Constants.slack.memberUserId}> received a boost on <slack://channel?team=${providerId}&id=${Constants.slack.channelId}&message=${receiptTs}|this message> $0.001:`,
+    `$0.001 · Receipt\n\n• <@${Constants.slack.adminUserId}> boosted · <`,
+    { wait: true },
   )
-  await expectSlackThreadMessage(parentTs, `• <@${Constants.slack.adminUserId}> boosted · <`)
+  await expectSlackThreadMessageNotContaining(parentTs, 'Boosts received in this thread:')
   await expectSlackThreadMessageNotContaining(
     parentTs,
     `<@${Constants.slack.adminUserId}> boosted · Receipt`,
