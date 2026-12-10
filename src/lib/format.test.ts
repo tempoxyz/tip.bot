@@ -7,10 +7,12 @@ test('formats integer token amounts', () => {
   expect(formatAmount(1_000_001)).toBe('1.000001')
 })
 
-test('formats currency amounts with narrow symbols', () => {
+test('formats currency amounts with symbols that tell dollars apart', () => {
   expect(formatCurrencyAmount('10', 'USD')).toBe('$10.00')
   expect(formatCurrencyAmount('10', 'EUR')).toBe('€10.00')
   expect(formatCurrencyAmount('10', 'GBP')).toBe('£10.00')
+  expect(formatCurrencyAmount('10', 'CAD')).toBe('CA$10.00')
+  expect(formatCurrencyAmount('10', 'MXN')).toBe('MX$10.00')
   expect(formatCurrencyAmount('10.1234567', 'USD')).toBe('$10.123457')
 })
 

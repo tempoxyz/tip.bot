@@ -741,11 +741,7 @@ async function buildHomeView(input: {
   const [balances, received, sent, mostTipped, mostTippedBy, recent] = await Promise.all([
     (async () => {
       // Fetch balances for every token allowed in this workspace, falling back to RPC.
-      const tokens = [
-        ...Tempo.usdTokenAddresses,
-        Tempo.addressLookup.eurcE,
-        Tempo.addressLookup.gbpa,
-      ]
+      const tokens = [...Tempo.usdTokenAddresses, ...Tempo.nonUsdTokenAddresses]
         .filter((address) => Tempo.isAllowedToken(workspace.chain_id, address))
         .map((address) => ({ address, label: Tempo.getTokenMetadataFallback(address).symbol }))
       const balances = await Tapimo.getTokenBalances(input.env, workspace.chain_id, accountAddress)
@@ -877,6 +873,8 @@ async function buildHomeView(input: {
     const explorerUrl = Tempo.explorerLink(workspace.chain_id, accountAddress)
 
     const balanceFields = [...balances]
+      // Coins for other currencies show only once held, so seven zero rows don't crowd dollars.
+      .filter((b) => b.balance > 0n || Tempo.getTokenMetadataFallback(b.address).currency === 'USD')
       .sort((a, b) => {
         if (a.balance === b.balance) return a.label.localeCompare(b.label)
         return a.balance > b.balance ? -1 : 1

@@ -4,11 +4,16 @@ import { tempo, tempoLocalnet, tempoModerato } from 'viem/tempo/chains'
 export const addressLookup = {
   alphaUsd: Address.checksum('0x20c0000000000000000000000000000000000001'),
   betaUsd: Address.checksum('0x20c0000000000000000000000000000000000002'),
+  brla: Address.checksum('0x20c000000000000000000000f047dd7018e50367'),
+  cadd: Address.checksum('0x20c000000000000000000000d65b4808c85dbb81'),
+  chfau: Address.checksum('0x20c00000000000000000000042109aef2f8b28e1'),
   eurcE: Address.checksum('0x20c0000000000000000000001621e21f71cf12fb'),
   gbpa: Address.checksum('0x20c0000000000000000000000a6da882d075a4c3'),
   ousd: Address.checksum('0x20c0000000000000000000006a37DA5C996874BE'),
   pathUsd: Address.checksum('0x20c0000000000000000000000000000000000000'),
+  sekau: Address.checksum('0x20c0000000000000000000002e2829d90e7da7fa'),
   thetaUsd: Address.checksum('0x20c0000000000000000000000000000000000003'),
+  tmxn: Address.checksum('0x20c00000000000000000000034f24d8ba7d094fc'),
   usdcE: Address.checksum('0x20C000000000000000000000b9537d11c60E8b50'),
   usdt0: Address.checksum('0x20c00000000000000000000014f22ca97301eb73'),
 } as const
@@ -22,6 +27,17 @@ export const usdTokenAddresses = [
   addressLookup.alphaUsd,
   addressLookup.betaUsd,
   addressLookup.thetaUsd,
+]
+
+/** Mainnet coins for other currencies, one per currency, which their banknote emoji tip in. */
+export const nonUsdTokenAddresses = [
+  addressLookup.brla,
+  addressLookup.cadd,
+  addressLookup.chfau,
+  addressLookup.eurcE,
+  addressLookup.gbpa,
+  addressLookup.sekau,
+  addressLookup.tmxn,
 ]
 
 export const chainLookup = {
@@ -83,8 +99,7 @@ export function isAllowedToken(chainId: number, tokenAddress: string) {
   const token = Address.checksum(tokenAddress)
   if (chainId === chainLookup.mainnet)
     return [
-      addressLookup.eurcE,
-      addressLookup.gbpa,
+      ...nonUsdTokenAddresses,
       addressLookup.ousd,
       addressLookup.pathUsd,
       addressLookup.usdcE,
@@ -122,11 +137,16 @@ export function getTokenAddress(
 
   const normalized = value.toLowerCase().replace(/[.\-_\s]/g, '')
   const tokenAddress = (() => {
+    if (normalized === 'brla' || normalized === 'brl') return addressLookup.brla
+    if (normalized === 'cadd' || normalized === 'cad') return addressLookup.cadd
+    if (normalized === 'chfau' || normalized === 'chf') return addressLookup.chfau
     if (normalized === 'eurc' || normalized === 'eurce' || normalized === 'eur')
       return addressLookup.eurcE
     if (normalized === 'gbpa' || normalized === 'gbp') return addressLookup.gbpa
     if (normalized === 'ousd' || normalized === 'openusd') return addressLookup.ousd
     if (normalized === 'pathusd' || normalized === 'path') return addressLookup.pathUsd
+    if (normalized === 'sekau' || normalized === 'sek') return addressLookup.sekau
+    if (normalized === 'tmxn' || normalized === 'mxn') return addressLookup.tmxn
     if (normalized === 'usd')
       return defaultTokenAddress
         ? Address.checksum(defaultTokenAddress)
@@ -153,7 +173,9 @@ export function getAccessKeyFeeLimit(chainId: number, tokenAddress: string, peri
 }
 
 /**
- * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`) tips in on a chain.
+ * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`, or the custom `:cad:`, `:chf:`,
+ * `:sek:`, `:brl:` and `:mxn:`) tips in on a chain. Reactions with the custom ones tip only when the
+ * workspace saved an amount for them.
  * Dollars tip in the workspace's default token when it is a dollar token, and otherwise in the
  * chain default, OUSD on mainnet and testnet. The retired `:tipbot_usd:`, `:tipbot_eur:` and
  * `:tipbot_gbp:` still count, so saved reaction amounts and old messages keep their currency.
@@ -172,6 +194,11 @@ export function getCurrencyEmojiTokenAddress(
         : getDefaultTokenAddress(chainId)
     if (['euro', 'tipbot_eur'].includes(emoji)) return addressLookup.eurcE
     if (['pound', 'tipbot_gbp'].includes(emoji)) return addressLookup.gbpa
+    if (emoji === 'brl') return addressLookup.brla
+    if (emoji === 'cad') return addressLookup.cadd
+    if (emoji === 'chf') return addressLookup.chfau
+    if (emoji === 'mxn') return addressLookup.tmxn
+    if (emoji === 'sek') return addressLookup.sekau
     return null
   })()
   if (tokenAddress && isAllowedToken(chainId, tokenAddress)) return tokenAddress
@@ -179,6 +206,12 @@ export function getCurrencyEmojiTokenAddress(
 }
 
 export function getTokenMetadataFallback(tokenAddress: string) {
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.brla))
+    return { currency: 'BRL', symbol: 'BRLA' }
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.cadd))
+    return { currency: 'CAD', symbol: 'CADD' }
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.chfau))
+    return { currency: 'CHF', symbol: 'CHFAU' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.eurcE))
     return { currency: 'EUR', symbol: 'EURC.e' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.gbpa))
@@ -187,6 +220,10 @@ export function getTokenMetadataFallback(tokenAddress: string) {
     return { currency: 'USD', symbol: 'OUSD' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.pathUsd))
     return { currency: 'USD', symbol: 'PathUSD' }
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.sekau))
+    return { currency: 'SEK', symbol: 'SEKAU' }
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.tmxn))
+    return { currency: 'MXN', symbol: 'tMXN' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.alphaUsd))
     return { currency: 'USD', symbol: 'AlphaUSD' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.betaUsd))

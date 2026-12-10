@@ -41,6 +41,7 @@ test('checks allowed tokens by chain', () => {
   expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.eurcE)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.gbpa)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.testnet, Tempo.addressLookup.eurcE)).toBe(false)
+  expect(Tempo.isAllowedToken(Tempo.chainLookup.mainnet, Tempo.addressLookup.tmxn)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.testnet, Tempo.addressLookup.ousd)).toBe(true)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.localnet, Tempo.addressLookup.ousd)).toBe(false)
   expect(Tempo.isAllowedToken(Tempo.chainLookup.testnet, Tempo.addressLookup.pathUsd)).toBe(true)
@@ -78,6 +79,15 @@ test('resolves supported token aliases', () => {
 test('resolves banknote emoji to their currency tokens', () => {
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':euro:')).toBe(Tempo.addressLookup.eurcE)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':POUND:')).toBe(Tempo.addressLookup.gbpa)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':brl:')).toBe(Tempo.addressLookup.brla)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':cad:')).toBe(Tempo.addressLookup.cadd)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':chf:')).toBe(Tempo.addressLookup.chfau)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':mxn:')).toBe(Tempo.addressLookup.tmxn)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':sek:')).toBe(Tempo.addressLookup.sekau)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'sek')).toBe(Tempo.addressLookup.sekau)
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.testnet, ':cad:')).toBe(null)
+  // `:cadd:` is an unrelated custom emoji in Tempo's Slack, not the Canadian dollar banknote.
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':cadd:')).toBe(null)
   // The dollar banknote tips the workspace's dollar token, and OUSD when the default is not one.
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':dollar:')).toBe(
     Tempo.addressLookup.ousd,
