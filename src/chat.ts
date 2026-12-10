@@ -6364,7 +6364,17 @@ export async function sendSlackTip(
       undefined,
       [
         result.claimable
-          ? `${event.channel.mentionUser(result.recipientProviderUserId)} can run \`${await getClaimConnectCommand(ctx, result, { channelId: event.channel.id, recipientProviderWorkspaceId: pending.recipients[0]?.recipientProviderWorkspaceId })}\` to claim it`
+          ? `${event.channel.mentionUser(result.recipientProviderUserId)} can run \`${await (async () => {
+              // The recipient's connect command, as a queued tip names it.
+              const installation = await getSlack().getInstallation(
+                ctx.channelProviderId ?? ctx.provider.id,
+              )
+              if (!installation) return `${getSlackCommand(env.HOST)} connect`
+              return await getQueuedTipConnectCommand(ctx, installation, result, {
+                channelId: event.channel.id,
+                recipientProviderWorkspaceId: pending.recipients[0]?.recipientProviderWorkspaceId,
+              })
+            })()}\` to claim it`
           : undefined,
         result.feePayer === 'sender'
           ? 'Fee sponsor unavailable; fee paid from your balance.'
@@ -6797,16 +6807,6 @@ async function postSlackQueuedTipMessage(
     )
   }
   return json.ts
-}
-
-async function getClaimConnectCommand(
-  ctx: HandlerContext,
-  result: Pick<Tip.QueuedTipResult, 'recipientProviderUserId'>,
-  options: { channelId: string; recipientProviderWorkspaceId?: string },
-) {
-  const installation = await getSlack().getInstallation(ctx.channelProviderId ?? ctx.provider.id)
-  if (!installation) return `${getSlackCommand(env.HOST)} connect`
-  return await getQueuedTipConnectCommand(ctx, installation, result, options)
 }
 
 async function getQueuedTipConnectCommand(
