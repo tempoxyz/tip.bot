@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers'
 import { testClient } from 'hono/testing'
-import { HttpResponse, http as mswHttp } from 'msw'
+import { HttpResponse, http as mswHttp, passthrough } from 'msw'
 import { Base64, Secp256k1, Signature } from 'ox'
 import { AccountConfig, SignatureEnvelope, TxEnvelopeTempo } from 'ox/tempo'
 import { createClient, http, parseUnits } from 'viem'
@@ -296,7 +296,7 @@ test("polls a claim at Tempo ID's interval and slows down when asked", async () 
   ).resolves.toEqual({ claim_interval: 8 })
 }, 30_000) // 30 seconds
 
-test("claims an account on its own chain from another chain's link", async () => {
+test("starts no claim from a link on another chain than the account's", async () => {
   await connectSender()
   const recipientProviderUserId = `U${Nanoid.generate()}`
   await sendTip({ recipientProviderUserId })
@@ -304,7 +304,8 @@ test("claims an account on its own chain from another chain's link", async () =>
   const tempoId = mockTempoId({
     owner: Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address,
   })
-  // The member connects from a workspace on another chain, such as one in Slack Connect.
+  // The member connects from a workspace on another chain, where their passkey doesn't control the
+  // claimed account.
   const workspace = await factory.workspace.insert({
     chain_id: Tempo.chainLookup.testnet,
     provider_id: `T${Nanoid.generate()}`,
@@ -315,34 +316,102 @@ test("claims an account on its own chain from another chain's link", async () =>
     workspace_id: workspace.id,
   })
   const { link, token } = await createLink(member.id)
+  // The link starts Tempo ID's sign-in instead, whose session object the mock doesn't reach.
+  vi.spyOn(console, 'error').mockImplementation(() => {})
 
   const start = await client.api.account.link[':token'].start.$get({ param: { token } })
 
-  expect(start.headers.get('location')).toBe(
-    new URL(`/connect/${token}?status=claim`, 'http://localhost').toString(),
-  )
-  expect(tempoId.claims).toEqual([
-    expect.objectContaining({
-      access_key: expect.objectContaining({
-        address: claimable.key_address,
-        limits: [
-          expect.objectContaining({
-            token: Tempo.getDefaultTokenAddress(Tempo.chainLookup.localnet),
-          }),
-        ],
-      }),
-      account: claimable.account_address,
-      chain: Tempo.chainLookup.localnet,
-    }),
-  ])
+  expect(start.headers.get('location') ?? '').not.toContain('status=claim')
+  expect(tempoId.claims).toEqual([])
   await expect(
     db
       .selectFrom('account_link_token')
       .select('claimable_account_id')
       .where('id', '=', link.id)
       .executeTakeFirstOrThrow(),
-  ).resolves.toEqual({ claimable_account_id: claimable.id })
+  ).resolves.toEqual({ claimable_account_id: null })
 }, 30_000) // 30 seconds
+
+test('queues a tip across networks for a member without a wallet', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  // The member's workspace, such as one in Slack Connect, is on another chain than the tip.
+  const workspace = await factory.workspace.insert({
+    chain_id: Tempo.chainLookup.testnet,
+    provider_id: `T${Nanoid.generate()}`,
+  })
+
+  const result = await Tip.handleTipRequest(claimEnv, {
+    amount: 10_000,
+    idempotencyKey: `command:${providerId}:${Nanoid.generate()}`,
+    memo: null,
+    provider: 'slack',
+    providerChannelId: Constants.slack.channelId,
+    providerId,
+    recipientProviderUserId,
+    recipientProviderWorkspaceId: workspace.provider_id,
+    senderProviderUserId: Constants.slack.adminUserId,
+  })
+
+  expect(result).toEqual(expect.objectContaining({ ok: true, status: 'queued' }))
+  const accounts = await db
+    .selectFrom('claimable_account')
+    .innerJoin('member', 'member.provider_identity_id', 'claimable_account.provider_identity_id')
+    .select('claimable_account.id')
+    .where('member.workspace_id', '=', workspace.id)
+    .where('member.provider_user_id', '=', recipientProviderUserId)
+    .execute()
+  expect(accounts).toEqual([])
+}, 30_000) // 30 seconds
+
+test("keeps a claim's device code while its onchain check fails", async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  const options: TempoIdOptions = {
+    owner: Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address,
+  }
+  const tempoId = mockTempoId(options)
+  const { link, token } = await createLink(claimable.member_id)
+  await client.api.account.link[':token'].start.$get({ param: { token } })
+  await tempoId.land(
+    Claim.sign(
+      await AccessKey.decrypt(env, claimable.key_ciphertext),
+      tempoId.getPending()!.digest,
+    ),
+  )
+  options.error = 'expired_token'
+  let rpcDown = true
+  const rpcUrl = Tempo.getRpcUrl(env, Tempo.chainLookup.localnet)
+  if (!rpcUrl) throw new Error('Localnet has no RPC URL.')
+  server.use(
+    mswHttp.post(rpcUrl, () =>
+      rpcDown ? HttpResponse.json({ error: 'unavailable' }, { status: 503 }) : passthrough(),
+    ),
+  )
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  const down = await client.api.account.link[':token'].claim.$post({ param: { token } })
+  const kept = await db
+    .selectFrom('account_link_token')
+    .select('claim_device_code_ciphertext')
+    .where('id', '=', link.id)
+    .executeTakeFirstOrThrow()
+  rpcDown = false
+  // The next poll comes after Tempo ID's interval.
+  await db
+    .updateTable('account_link_token')
+    .set({ claim_polled_at: null })
+    .where('id', '=', link.id)
+    .execute()
+  const up = await client.api.account.link[':token'].claim.$post({ param: { token } })
+
+  await expect(down.json()).resolves.toEqual({ interval: 3, ok: true, status: 'pending' })
+  expect(kept.claim_device_code_ciphertext).not.toBeNull()
+  await expect(up.json()).resolves.toEqual({ ok: true, status: 'connected' })
+  await expect(getConnectedAccountId(claimable.member_id)).resolves.toBe(claimable.account_id)
+}, 60_000) // 60 seconds
 
 test('starts no claim when the member skips it', async () => {
   await connectSender()
@@ -382,11 +451,7 @@ test('refunds the tips of a claimable account once its pending-tip window ends',
   const claimable = await getClaimableAccount(recipientProviderUserId)
   const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
   const before = await getBalance(sender)
-  await db
-    .updateTable('claimable_account')
-    .set({ expires_at: new Date(Date.now() - 1000).toISOString() }) // 1 second ago
-    .where('id', '=', claimable.id)
-    .execute()
+  await expireClaimableAccount(claimable.id)
 
   await sweepClaimableAccounts(env)
 
@@ -423,6 +488,11 @@ test('forwards a claimable account to the wallet its member connected instead', 
     .set({ account_id: wallet.id })
     .where('id', '=', claimable.provider_identity_id)
     .execute()
+  await db
+    .updateTable('claimable_account')
+    .set({ tipped_at: new Date(Date.now() - Claim.tipGraceMs).toISOString() })
+    .where('id', '=', claimable.id)
+    .execute()
 
   await sweepClaimableAccounts(env)
 
@@ -438,6 +508,110 @@ test('forwards a claimable account to the wallet its member connected instead', 
     sweep_kind: 'forward',
     sweep_transaction_hash: expect.stringMatching(/^0x[0-9a-f]{64}$/),
   })
+}, 60_000) // 60 seconds
+
+test('holds a refund while a new tip extends the pending-tip window', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await expireClaimableAccount(claimable.id)
+
+  await sendTip({ recipientProviderUserId })
+  await sweepClaimableAccounts(env)
+  const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(swept).toBeUndefined()
+  await expect(getBalance(claimable.account_address)).resolves.toBe(20_000n)
+  const row = await db
+    .selectFrom('claimable_account')
+    .select(['expires_at', 'swept_at'])
+    .where('id', '=', claimable.id)
+    .executeTakeFirstOrThrow()
+  expect(row.swept_at).toBeNull()
+  expect(new Date(row.expires_at).getTime()).toBeGreaterThan(Date.now())
+}, 60_000) // 60 seconds
+
+test('waits for a tip still landing and tries the account again after 10 minutes', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await expireClaimableAccount(claimable.id)
+  const tips = await db
+    .selectFrom('tip')
+    .select(['confirmed_at', 'id'])
+    .where('recipient_id', '=', claimable.account_id)
+    .execute()
+  // The tip's confirmation hasn't come back yet.
+  await db
+    .updateTable('tip')
+    .set({ confirmed_at: null })
+    .where('recipient_id', '=', claimable.account_id)
+    .execute()
+  const getRow = () =>
+    db
+      .selectFrom('claimable_account')
+      .select(['sweep_attempted_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow()
+
+  await sweepClaimableAccounts(env)
+  const waiting = await getRow()
+  for (const tip of tips)
+    await db
+      .updateTable('tip')
+      .set({ confirmed_at: tip.confirmed_at })
+      .where('id', '=', tip.id)
+      .execute()
+  await sweepClaimableAccounts(env)
+  const backingOff = await getRow()
+  await db
+    .updateTable('claimable_account')
+    .set({ sweep_attempted_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() }) // 10 minutes ago
+    .where('id', '=', claimable.id)
+    .execute()
+  await sweepClaimableAccounts(env)
+
+  expect(waiting).toEqual({ sweep_attempted_at: expect.any(String), swept_at: null })
+  expect(backingOff).toEqual(waiting)
+  await expect(getRow()).resolves.toEqual({
+    sweep_attempted_at: expect.any(String),
+    swept_at: expect.any(String),
+  })
+  await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
+}, 60_000) // 60 seconds
+
+test('marks an account claimed onchain without its link as claimed', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await fundClaimableAccount(claimable.account_address)
+  const tempoId = mockTempoId({
+    owner: Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address,
+  })
+  const { token } = await createLink(claimable.member_id)
+  await client.api.account.link[':token'].start.$get({ param: { token } })
+  await tempoId.land(
+    Claim.sign(
+      await AccessKey.decrypt(env, claimable.key_ciphertext),
+      tempoId.getPending()!.digest,
+    ),
+  )
+  await expireClaimableAccount(claimable.id)
+  const balance = await getBalance(claimable.account_address)
+
+  await sweepClaimableAccounts(env)
+
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['claimed_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ claimed_at: expect.any(String), swept_at: null })
+  await expect(getBalance(claimable.account_address)).resolves.toBe(balance)
 }, 60_000) // 60 seconds
 
 test('queues tips for a member who claimed an account and disconnected it', async () => {
@@ -634,6 +808,18 @@ async function createLink(memberId: string) {
     token_hash: await AccountLink.hashToken(env, token),
   })
   return { link, token }
+}
+
+/** Ends a claimable account's pending-tip window, past the wait since its latest tip. */
+async function expireClaimableAccount(id: string) {
+  await db
+    .updateTable('claimable_account')
+    .set({
+      expires_at: new Date(Date.now() - 1000).toISOString(), // 1 second ago
+      tipped_at: new Date(Date.now() - Claim.tipGraceMs).toISOString(),
+    })
+    .where('id', '=', id)
+    .execute()
 }
 
 async function getBalance(address: string) {
