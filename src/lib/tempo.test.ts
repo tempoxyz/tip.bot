@@ -90,8 +90,10 @@ test('resolves banknote emoji to their currency tokens', () => {
   ).toBe(Tempo.addressLookup.ousd)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, 'eur')).toBe(Tempo.addressLookup.eurcE)
   expect(Tempo.getTokenAddress(Tempo.chainLookup.testnet, ':euro:')).toBe(null)
-  // The retired custom banknotes no longer pick a token.
-  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_eur:')).toBe(null)
+  // The retired custom banknotes keep their currency for saved settings and old messages.
+  expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':tipbot_eur:')).toBe(
+    Tempo.addressLookup.eurcE,
+  )
   expect(Tempo.getTokenAddress(Tempo.chainLookup.mainnet, ':pizza:')).toBe(null)
   expect(Tempo.getCurrencyEmojiTokenAddress(Tempo.chainLookup.mainnet, 'moneybag')).toBe(null)
 })

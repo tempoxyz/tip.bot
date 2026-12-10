@@ -155,8 +155,10 @@ export function getAccessKeyFeeLimit(chainId: number, tokenAddress: string, peri
 /**
  * Returns the token a banknote emoji (`:dollar:`, `:euro:`, `:pound:`) tips in on a chain.
  * Dollars tip in the workspace's default token when it is a dollar token, and otherwise in the
- * chain default, OUSD on mainnet and testnet. Returns null for other emoji, and for currencies with no allowed
- * token on the chain, such as euros on testnet.
+ * chain default, OUSD on mainnet and testnet. The retired `:tipbot_usd:`, `:tipbot_eur:` and
+ * `:tipbot_gbp:` still count, so saved reaction amounts and old messages keep their currency.
+ * Returns null for other emoji, and for currencies with no allowed token on the chain, such as
+ * euros on testnet.
  */
 export function getCurrencyEmojiTokenAddress(
   chainId: number,
@@ -164,12 +166,12 @@ export function getCurrencyEmojiTokenAddress(
   defaultTokenAddress?: string | null,
 ) {
   const tokenAddress = (() => {
-    if (emoji === 'dollar')
+    if (['dollar', 'tipbot_usd'].includes(emoji))
       return defaultTokenAddress && getTokenMetadataFallback(defaultTokenAddress).currency === 'USD'
         ? Address.checksum(defaultTokenAddress)
         : getDefaultTokenAddress(chainId)
-    if (emoji === 'euro') return addressLookup.eurcE
-    if (emoji === 'pound') return addressLookup.gbpa
+    if (['euro', 'tipbot_eur'].includes(emoji)) return addressLookup.eurcE
+    if (['pound', 'tipbot_gbp'].includes(emoji)) return addressLookup.gbpa
     return null
   })()
   if (tokenAddress && isAllowedToken(chainId, tokenAddress)) return tokenAddress
