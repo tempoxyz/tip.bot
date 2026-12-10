@@ -61,9 +61,11 @@ export const claimable_account = z.object({
   key_address: z.string(),
   key_ciphertext: z.string(),
   provider_identity_id: z.string(),
+  sweep_attempted_at: z.string().nullable(),
   sweep_kind: z.enum(['forward', 'refund']).nullable(),
   sweep_transaction_hash: z.string().nullable(),
   swept_at: z.string().nullable(),
+  tipped_at: z.string(),
   updated_at: z.string(),
 })
 

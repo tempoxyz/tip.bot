@@ -3,7 +3,9 @@
 -- key as Tipbot's access key, and moves the account to the member's passkey. An account that nobody
 -- claims by `expires_at`, the expiry of its tips' pending-tip window, refunds its tips to their
 -- senders, and one whose member connects another wallet forwards its balance there: both sweep it,
--- which closes it.
+-- which closes it. A sweep waits a minute since `tipped_at`, the start of its latest tip, so that
+-- tip's row is there to see, and the cron tries an account again no sooner than 10 minutes since
+-- `sweep_attempted_at`, so accounts it cannot sweep yet don't hold up the rest.
 CREATE TABLE "claimable_account" (
   "id" TEXT PRIMARY KEY NOT NULL,
   "provider_identity_id" TEXT NOT NULL REFERENCES "provider_identity" ("id") ON DELETE CASCADE,
@@ -14,6 +16,8 @@ CREATE TABLE "claimable_account" (
   "key_ciphertext" TEXT NOT NULL,
   "claimed_at" TEXT,
   "expires_at" TEXT NOT NULL,
+  "tipped_at" TEXT NOT NULL,
+  "sweep_attempted_at" TEXT,
   "swept_at" TEXT,
   "sweep_kind" TEXT CHECK ("sweep_kind" IN ('forward', 'refund')),
   "sweep_transaction_hash" TEXT,

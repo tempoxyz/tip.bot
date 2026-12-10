@@ -312,7 +312,8 @@ export async function handleTipRequest(
 
   // Tips to a member without a wallet land in a claimable account, which they claim on connect.
   // Reaction tips still queue, since their aggregate messages count queued tips, and so do tips to a
-  // member who claimed an account and disconnected it.
+  // member who claimed an account and disconnected it, and tips on another chain than the member's
+  // workspace, such as a Slack Connect tip across networks, since the member claims on that chain.
   const claimable =
     !recipient && Claim.isEnabled(env) && input.provider === 'slack' && input.source !== 'reaction'
       ? await (async () => {
@@ -327,6 +328,17 @@ export async function handleTipRequest(
             },
           )
           if (!member.provider_identity_id) throw new Error('Recipient has no provider identity.')
+          const chainId =
+            member.workspace_id === workspace.id
+              ? workspace.chain_id
+              : (
+                  await db
+                    .selectFrom('workspace')
+                    .select('chain_id')
+                    .where('id', '=', member.workspace_id)
+                    .executeTakeFirstOrThrow()
+                ).chain_id
+          if (chainId !== executionWorkspace.chain_id) return undefined
           const account = await Claim.getOrCreate(env, db, {
             chainId: executionWorkspace.chain_id,
             // The account refunds the tip when its pending tip would have expired.

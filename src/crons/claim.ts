@@ -4,11 +4,13 @@ import * as DB from '#db/client.ts'
 
 /**
  * Sweeps open claimable accounts: one whose member connected another wallet forwards its balance
- * there, and one whose pending-tip window ended refunds its tips to their senders.
+ * there, and one whose pending-tip window ended refunds its tips to their senders. Each account
+ * waits 10 minutes between tries, so the ones it cannot sweep yet, or whose sweeps fail, don't hold
+ * up the rest of the queue.
  */
 export async function sweepClaimableAccounts(env: Env, _ctx?: ExecutionContext) {
   const db = DB.create(env.DB)
-  const now = new Date().toISOString()
+  const now = new Date()
   const rows = await db
     .selectFrom('claimable_account')
     .innerJoin(
@@ -28,11 +30,41 @@ export async function sweepClaimableAccounts(env: Env, _ctx?: ExecutionContext) 
     .select(['account.address as connected_address', 'claimable_account.id'])
     .where('claimable_account.claimed_at', 'is', null)
     .where('claimable_account.swept_at', 'is', null)
-    .where((eb) =>
-      eb.or([eb('claimable_account.expires_at', '<=', now), eb('account.id', 'is not', null)]),
+    .where(
+      'claimable_account.tipped_at',
+      '<=',
+      new Date(now.getTime() - Claim.tipGraceMs).toISOString(),
     )
+    .where((eb) =>
+      eb.or([
+        eb('claimable_account.sweep_attempted_at', 'is', null),
+        eb(
+          'claimable_account.sweep_attempted_at',
+          '<=',
+          new Date(now.getTime() - 10 * 60 * 1000).toISOString(), // 10 minutes
+        ),
+      ]),
+    )
+    .where((eb) =>
+      eb.or([
+        eb('claimable_account.expires_at', '<=', now.toISOString()),
+        eb('account.id', 'is not', null),
+      ]),
+    )
+    // SQLite sorts accounts never tried first.
+    .orderBy('claimable_account.sweep_attempted_at', 'asc')
     .orderBy('claimable_account.expires_at', 'asc')
     .limit(10)
+    .execute()
+  if (!rows.length) return
+  await db
+    .updateTable('claimable_account')
+    .set({ sweep_attempted_at: now.toISOString() })
+    .where(
+      'id',
+      'in',
+      rows.map((row) => row.id),
+    )
     .execute()
   await Promise.all(
     rows.map((row) =>

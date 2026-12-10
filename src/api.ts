@@ -153,9 +153,8 @@ export const api = new Hono<AppEnv>()
     if (!link || link.used_at || Date.now() > new Date(link.expires_at).getTime())
       return c.redirect(`/connect/${c.req.param('token')}`, 302)
 
-    // A member with tips in a claimable account claims it, unless they chose to connect without it.
-    // The account may be on another chain than the link's, such as a Slack Connect tip's, so the
-    // claim runs on the account's own chain.
+    // A member with tips in a claimable account on the link's chain claims it, unless they chose to
+    // connect without it.
     const claimable =
       c.req.query('claim') !== 'skip' && link.provider_identity_id
         ? await getUnclaimedAccount(c.var.db, {
@@ -295,7 +294,9 @@ export const api = new Hono<AppEnv>()
             .select('account.address as account_address')
             .where('claimable_account.id', '=', link.claimable_account_id)
             .where('claimable_account.provider_identity_id', '=', link.provider_identity_id)
-            .where('claimable_account.claimed_at', 'is', null)
+            // A sweep marks an account claimed once its claim lands onchain, which may come before
+            // this link connects it.
+            .where('claimable_account.swept_at', 'is', null)
             .executeTakeFirst()
         : undefined
     if (!claimable)
@@ -313,9 +314,6 @@ export const api = new Hono<AppEnv>()
         chainId: claimable.chain_id,
         config,
         keyAddress: claimable.key_address,
-      }).catch((error) => {
-        console.error('Claim check failed:', error)
-        return false as const
       })
       if (!claimed) return undefined
       return await finishClaim(c, {
@@ -326,7 +324,13 @@ export const api = new Hono<AppEnv>()
       })
     }
     const failed = async (message: string) => {
-      const recovered = await recover()
+      const recovered = await recover().catch((error) => {
+        console.error('Claim check failed:', error)
+        return null
+      })
+      // Without the onchain check the claim may have landed, so the device code stays and the page
+      // keeps polling until the check answers.
+      if (recovered === null) return pending(interval)
       if (recovered) return recovered
       // A new claim starts from a new device code.
       await c.var.db
@@ -344,8 +348,10 @@ export const api = new Hono<AppEnv>()
     }
     if (!link.claim_device_code_ciphertext)
       return (
-        (await recover()) ??
-        c.json({ message: 'This link has no claim to finish.', ok: false as const }, 409)
+        (await recover().catch((error) => {
+          console.error('Claim check failed:', error)
+          return pending(interval)
+        })) ?? c.json({ message: 'This link has no claim to finish.', ok: false as const }, 409)
       )
 
     try {
@@ -2119,17 +2125,17 @@ async function getUnclaimedAccount(
   db: DB.Type,
   input: { chainId: number; providerIdentityId: string },
 ) {
-  const rows = await db
+  // Only the link's chain: the member's passkey controls the claimed account on that chain alone.
+  return await db
     .selectFrom('claimable_account')
     .innerJoin('account', 'account.id', 'claimable_account.account_id')
     .selectAll('claimable_account')
     .select('account.address as account_address')
     .where('claimable_account.provider_identity_id', '=', input.providerIdentityId)
+    .where('claimable_account.chain_id', '=', input.chainId)
     .where('claimable_account.claimed_at', 'is', null)
     .where('claimable_account.swept_at', 'is', null)
-    .orderBy('claimable_account.created_at', 'asc')
-    .execute()
-  return rows.find((row) => row.chain_id === input.chainId) ?? rows[0]
+    .executeTakeFirst()
 }
 
 /**
