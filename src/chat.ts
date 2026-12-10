@@ -347,13 +347,15 @@ export function getSlack() {
   >()
   // Counts each team's writes, so a read that started before an install or uninstall is not kept.
   const writes = new Map<string, number>()
+  // Tokens Slack rejected, so a read that was in flight when it rejected one does not cache it.
+  const rejectedTokens = new Set<string>()
   slack.getInstallation = async (teamId) => {
     const cached = cache.get(teamId)
     if (cached && cached.expiresAt > Date.now()) return cached.installation
     const write = writes.get(teamId)
     const installation = await getInstallation(teamId)
     // Misses are read again next time, so a new install shows up at once.
-    if (installation && writes.get(teamId) === write)
+    if (installation && writes.get(teamId) === write && !rejectedTokens.has(installation.botToken))
       cache.set(teamId, { expiresAt: Date.now() + 60 * 1000, installation }) // 1 minute
     return installation
   }
@@ -378,6 +380,7 @@ export function getSlack() {
         !['account_inactive', 'invalid_auth', 'not_authed', 'token_revoked'].includes(String(error))
       )
         return
+      rejectedTokens.add(token)
       for (const [teamId, entry] of cache)
         if (entry.installation.botToken === token) cache.delete(teamId)
     }
