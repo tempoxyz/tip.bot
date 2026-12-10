@@ -30,6 +30,13 @@ const tipLandingMs = 10 * 60 * 1000 // 10 minutes
 export const sweepLeaseMs = 5 * 60 * 1000 // 5 minutes
 
 /**
+ * How many tips one refund transaction pays back: Tempo takes at most 32 calls in a transaction,
+ * and D1 binds at most 100 parameters in a query, such as the one that marks a refund's tips. A
+ * refund of more tips pays the rest in the next tries.
+ */
+export const refundBatchSize = 32
+
+/**
  * Whether tips to a member without a wallet go to a claimable account. Off until Tempo ID serves
  * claims, since only a claim lets the recipient spend a tip to a claimable account.
  */
@@ -595,10 +602,11 @@ export async function sweep(
     )
     return { balances, tips, tokens }
   }
-  // A landed refund marks its tips refunded, so no later refund pays them again. It closes an
-  // account it left empty, and reopens one that still holds funds from no tip, which stay there for
-  // its member to claim or forward, marking it refunded so the cron refunds it again only for a
-  // newer tip.
+  // A landed refund marks its tips refunded, so no later refund pays them again. One that leaves
+  // confirmed tips to refund in the next batch reopens the account for the cron's next run. It
+  // closes an account it left empty, and reopens one that still holds funds from no tip, which stay
+  // there for its member to claim or forward, marking it refunded so the cron refunds it again only
+  // for a newer tip.
   const finishRefund = async (transactionHash: Hex.Hex | null, left: boolean) => {
     if (transactionHash)
       await db
@@ -607,6 +615,28 @@ export async function sweep(
         .where('refund_transaction_hash', '=', transactionHash)
         .where('refunded_at', 'is', null)
         .execute()
+    const more = await db
+      .selectFrom('tip')
+      .select('id')
+      .where('recipient_id', '=', row.account_id)
+      .where('chain_id', '=', row.chain_id)
+      .where('confirmed_at', 'is not', null)
+      .where('refunded_at', 'is', null)
+      .where('amount', '>', 0)
+      .executeTakeFirst()
+    if (more) {
+      await db
+        .updateTable('claimable_account')
+        .set({
+          sweep_attempted_at: null,
+          sweep_transaction_hash: null,
+          sweep_valid_before: null,
+          updated_at: new Date().toISOString(),
+        })
+        .where('id', '=', input.id)
+        .execute()
+      return await reopen()
+    }
     if (!left) return await close(transactionHash)
     console.error('Claimable account holds more than its tips, which stays there:', input.id)
     await db
@@ -679,7 +709,10 @@ export async function sweep(
     return undefined
   // A refund returns what each confirmed tip paid, the only tips known to have landed, once: Tipbot
   // saves no transaction for a tip that failed or never confirmed.
-  const refundable = tips.filter((tip) => tip.confirmed_at && !tip.refunded_at)
+  const refundable = tips.filter(
+    (tip) => tip.confirmed_at && !tip.refunded_at && BigInt(tip.amount) > 0n,
+  )
+  const batch = refundable.slice(0, refundBatchSize)
   const owed = (token: Address.Address) =>
     refundable
       .filter((tip) => Address.isEqual(tip.token_address as Address.Address, token))
@@ -697,7 +730,7 @@ export async function sweep(
   const transfers = (
     input.kind === 'forward'
       ? tokens.map((token) => ({ amount: balances.get(token)!, to: input.to, token }))
-      : refundable.map((tip) => ({
+      : batch.map((tip) => ({
           amount: BigInt(tip.amount),
           to: Address.checksum(tip.sender_address),
           token: Address.checksum(tip.token_address),
@@ -758,7 +791,7 @@ export async function sweep(
       .where(
         'id',
         'in',
-        refundable.map((tip) => tip.id),
+        batch.map((tip) => tip.id),
       )
       .execute()
   const receipt = await sendRawTransactionSync(client, { serializedTransaction })
