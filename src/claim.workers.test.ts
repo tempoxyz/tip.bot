@@ -660,8 +660,13 @@ test("checks a sweep's recorded transaction before it sends another", async () =
     })
     .where('id', '=', claimable.id)
     .execute()
-  await fundClaimableAccount(claimable.account_address)
-  const balance = await getBalance(claimable.account_address)
+  await db
+    .updateTable('tip')
+    .set({ refunded_at: null })
+    .where('recipient_id', '=', claimable.account_id)
+    .execute()
+  const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
+  const balance = await getBalance(sender)
 
   const again = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
 
@@ -671,7 +676,14 @@ test("checks a sweep's recorded transaction before it sends another", async () =
     getTransactionReceipt(tempo, { hash: swept!.transactionHash! }),
   ).resolves.toMatchObject({ status: 'success', transactionHash: swept!.transactionHash })
   expect(again).toEqual({ kind: 'refund', transactionHash: swept!.transactionHash, transfers: [] })
-  await expect(getBalance(claimable.account_address)).resolves.toBe(balance)
+  await expect(getBalance(sender)).resolves.toBe(balance)
+  await expect(
+    db
+      .selectFrom('tip')
+      .select('refunded_at')
+      .where('recipient_id', '=', claimable.account_id)
+      .execute(),
+  ).resolves.toEqual([{ refunded_at: expect.any(String) }])
   await expect(
     db
       .selectFrom('claimable_account')
@@ -753,7 +765,7 @@ test('retries a sweep cut off while a newer account is open', async () => {
   ])
 }, 60_000) // 60 seconds
 
-test('refunds the tips of a claimable account and leaves a payment from no tip', async () => {
+test('refunds each tip once and keeps the rest of a claimable account for its member', async () => {
   await connectSender()
   const recipientProviderUserId = `U${Nanoid.generate()}`
   await sendTip({ recipientProviderUserId })
@@ -764,23 +776,79 @@ test('refunds the tips of a claimable account and leaves a payment from no tip',
   const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
   const before = await getBalance(sender)
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const getRow = () =>
+    db
+      .selectFrom('claimable_account')
+      .select(['refunded_at', 'sweep_attempted_at', 'sweep_started_at', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow()
 
-  const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+  const refunded = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
 
-  expect(swept?.transfers).toEqual([{ amount: 10_000n, to: sender, token: expect.any(String) }])
+  expect(refunded?.transfers).toEqual([{ amount: 10_000n, to: sender, token: expect.any(String) }])
   expect(error).toHaveBeenCalledWith(
     'Claimable account holds more than its tips, which stays there:',
     claimable.id,
   )
   await expect(getBalance(sender)).resolves.toBe(before + 10_000n)
   await expect(getBalance(claimable.account_address)).resolves.toBe(parseUnits('10', 6))
+  // The account stays open for its member, and its tip is refunded.
+  await expect(getRow()).resolves.toEqual({
+    refunded_at: expect.any(String),
+    sweep_attempted_at: null,
+    sweep_started_at: null,
+    swept_at: null,
+  })
   await expect(
     db
-      .selectFrom('claimable_account')
-      .select('swept_at')
-      .where('id', '=', claimable.id)
-      .executeTakeFirstOrThrow(),
-  ).resolves.toEqual({ swept_at: expect.any(String) })
+      .selectFrom('tip')
+      .select(['refund_transaction_hash', 'refunded_at'])
+      .where('recipient_id', '=', claimable.account_id)
+      .execute(),
+  ).resolves.toEqual([
+    { refund_transaction_hash: refunded!.transactionHash, refunded_at: expect.any(String) },
+  ])
+
+  // The cron leaves the rest, and another refund pays nobody twice.
+  await sweepClaimableAccounts(env)
+  await expect(getRow()).resolves.toMatchObject({ sweep_attempted_at: null, swept_at: null })
+  await expect(Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })).resolves.toEqual({
+    kind: 'refund',
+    transactionHash: null,
+    transfers: [],
+  })
+  await expect(getBalance(sender)).resolves.toBe(before + 10_000n)
+
+  // A newer tip lands in the account, and the cron refunds only that one.
+  await sendTip({ recipientProviderUserId })
+  await expect(getClaimableAccount(recipientProviderUserId)).resolves.toMatchObject({
+    id: claimable.id,
+  })
+  await db
+    .updateTable('claimable_account')
+    .set({ refunded_at: new Date(Date.now() - 2 * Claim.tipGraceMs).toISOString() })
+    .where('id', '=', claimable.id)
+    .execute()
+  await expireClaimableAccount(claimable.id)
+  await sweepClaimableAccounts(env)
+  await expect(getBalance(sender)).resolves.toBe(before + 10_000n)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(parseUnits('10', 6))
+  await expect(getRow()).resolves.toMatchObject({ sweep_started_at: null, swept_at: null })
+
+  // The member connects a wallet, which takes the rest.
+  const wallet = await factory.account.insert({
+    address: Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address,
+  })
+  const forwarded = await Claim.sweep(env, db, {
+    id: claimable.id,
+    kind: 'forward',
+    to: wallet.address as `0x${string}`,
+  })
+
+  expect(forwarded?.transactionHash).toMatch(/^0x[0-9a-f]{64}$/)
+  await expect(getBalance(wallet.address)).resolves.toBe(parseUnits('10', 6))
+  await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
+  await expect(getRow()).resolves.toMatchObject({ swept_at: expect.any(String) })
 }, 60_000) // 60 seconds
 
 test('reopens an account whose balance is less than its tips', async () => {

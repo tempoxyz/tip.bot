@@ -456,7 +456,8 @@ export async function isClaimed(
  * in the last minute or has a tip still landing, an earlier try's transaction may still land, a
  * refund's pending-tip window hasn't ended, or a refund finds less than its confirmed tips paid,
  * which reopens the account and leaves it for someone to check rather than guess whom to pay. A
- * refund that finds more returns each confirmed tip and leaves the rest in the account.
+ * refund that finds more returns each confirmed tip once and reopens the account with the rest,
+ * which its member can still claim or forward.
  */
 export async function sweep(
   env: Pick<
@@ -540,86 +541,9 @@ export async function sweep(
       .where('id', '=', input.id)
       .execute()
   }
-
-  // An earlier try's transaction may have landed, so this try checks it before it sends another.
-  const previous = await db
-    .selectFrom('claimable_account')
-    .select(['sweep_kind', 'sweep_transaction_hash', 'sweep_valid_before'])
-    .where('id', '=', input.id)
-    .executeTakeFirstOrThrow()
-  if (previous.sweep_transaction_hash) {
-    const hash = previous.sweep_transaction_hash as Hex.Hex
-    const receipt = await getTransactionReceipt(client, { hash }).catch((error) => {
-      if (error instanceof TransactionReceiptNotFoundError) return null
-      throw error
-    })
-    if (receipt?.status === 'success') {
-      await close(hash)
-      return { kind: previous.sweep_kind ?? input.kind, transactionHash: hash, transfers: [] }
-    }
-    // Its expiring nonce lets it land until `validBefore`, plus 30 seconds for clock skew. A
-    // reverted one moved nothing.
-    if (!receipt && Date.now() / 1000 <= (previous.sweep_valid_before ?? 0) + 30) return undefined
-  }
-  // This try sends its own transaction.
-  await db
-    .updateTable('claimable_account')
-    .set({
-      sweep_kind: input.kind,
-      sweep_transaction_hash: null,
-      sweep_valid_before: null,
-      updated_at: new Date().toISOString(),
-    })
-    .where('id', '=', input.id)
-    .execute()
-
-  const tips = await db
-    .selectFrom('tip')
-    .innerJoin('account', 'account.id', 'tip.sender_id')
-    .select([
-      'account.address as sender_address',
-      'tip.amount',
-      'tip.confirmed_at',
-      'tip.created_at',
-      'tip.failed_at',
-      'tip.token_address',
-    ])
-    .where('tip.recipient_id', '=', row.account_id)
-    .where('tip.chain_id', '=', row.chain_id)
-    .orderBy('tip.created_at', 'asc')
-    .execute()
-  // A tip still landing would arrive after the sweep, so the account waits for it.
-  if (
-    tips.some(
-      (tip) =>
-        !tip.confirmed_at &&
-        !tip.failed_at &&
-        new Date(tip.created_at).getTime() > now.getTime() - tipLandingMs,
-    )
-  )
-    return undefined
-  // Every token a tip tried, since a tip that looked failed may have landed.
-  const tokens = [...new Set(tips.map((tip) => Address.checksum(tip.token_address)))]
-  const balances = new Map(
-    await Promise.all(
-      tokens.map(
-        async (token) =>
-          [token, (await Actions.token.getBalance(client, { account, token })).amount] as const,
-      ),
-    ),
-  )
-  // A refund returns what each confirmed tip paid, the only tips known to have landed: Tipbot saves
-  // no transaction for a tip that failed or never confirmed.
-  const confirmed = tips.filter((tip) => tip.confirmed_at)
-  const owed = (token: Address.Address) =>
-    confirmed
-      .filter((tip) => Address.isEqual(tip.token_address as Address.Address, token))
-      .reduce((total, tip) => total + BigInt(tip.amount), 0n)
-  // Less than the confirmed tips means the balance moved, so the refund can't pay them all and moves
-  // nothing. The account reopens, unless the identity has opened its next one, so its member can
-  // still claim it or connect a wallet that takes its balance, and the cron tries it again.
-  if (input.kind === 'refund' && tokens.some((token) => balances.get(token)! < owed(token))) {
-    console.error('Claimable account balance is less than its tips:', input.id)
+  // Reopens the account, unless the identity has opened its next one, so its member can still claim
+  // it or connect a wallet that takes its balance.
+  const reopen = async () => {
     await db
       .updateTable('claimable_account')
       .set({ sweep_kind: null, sweep_started_at: null, updated_at: new Date().toISOString() })
@@ -640,23 +564,148 @@ export async function sweep(
         ),
       )
       .execute()
+  }
+  const load = async () => {
+    const tips = await db
+      .selectFrom('tip')
+      .innerJoin('account', 'account.id', 'tip.sender_id')
+      .select([
+        'account.address as sender_address',
+        'tip.amount',
+        'tip.confirmed_at',
+        'tip.created_at',
+        'tip.failed_at',
+        'tip.id',
+        'tip.refunded_at',
+        'tip.token_address',
+      ])
+      .where('tip.recipient_id', '=', row.account_id)
+      .where('tip.chain_id', '=', row.chain_id)
+      .orderBy('tip.created_at', 'asc')
+      .execute()
+    // Every token a tip tried, since a tip that looked failed may have landed.
+    const tokens = [...new Set(tips.map((tip) => Address.checksum(tip.token_address)))]
+    const balances = new Map(
+      await Promise.all(
+        tokens.map(
+          async (token) =>
+            [token, (await Actions.token.getBalance(client, { account, token })).amount] as const,
+        ),
+      ),
+    )
+    return { balances, tips, tokens }
+  }
+  // A landed refund marks its tips refunded, so no later refund pays them again. It closes an
+  // account it left empty, and reopens one that still holds funds from no tip, which stay there for
+  // its member to claim or forward, marking it refunded so the cron refunds it again only for a
+  // newer tip.
+  const finishRefund = async (transactionHash: Hex.Hex | null, left: boolean) => {
+    if (transactionHash)
+      await db
+        .updateTable('tip')
+        .set({ refunded_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .where('refund_transaction_hash', '=', transactionHash)
+        .where('refunded_at', 'is', null)
+        .execute()
+    if (!left) return await close(transactionHash)
+    console.error('Claimable account holds more than its tips, which stays there:', input.id)
+    await db
+      .updateTable('claimable_account')
+      .set({
+        refunded_at: new Date().toISOString(),
+        sweep_transaction_hash: null,
+        sweep_valid_before: null,
+        updated_at: new Date().toISOString(),
+      })
+      .where('id', '=', input.id)
+      .execute()
+    await reopen()
+  }
+
+  // An earlier try's transaction may have landed, so this try checks it before it sends another.
+  const previous = await db
+    .selectFrom('claimable_account')
+    .select(['sweep_kind', 'sweep_transaction_hash', 'sweep_valid_before'])
+    .where('id', '=', input.id)
+    .executeTakeFirstOrThrow()
+  if (previous.sweep_transaction_hash) {
+    const hash = previous.sweep_transaction_hash as Hex.Hex
+    const receipt = await getTransactionReceipt(client, { hash }).catch((error) => {
+      if (error instanceof TransactionReceiptNotFoundError) return null
+      throw error
+    })
+    if (receipt?.status === 'success') {
+      if (previous.sweep_kind === 'refund') {
+        const { balances } = await load()
+        await finishRefund(
+          hash,
+          [...balances.values()].some((balance) => balance > 0n),
+        )
+      } else await close(hash)
+      return { kind: previous.sweep_kind ?? input.kind, transactionHash: hash, transfers: [] }
+    }
+    // Its expiring nonce lets it land until `validBefore`, plus 30 seconds for clock skew. A
+    // reverted one moved nothing.
+    if (!receipt && Date.now() / 1000 <= (previous.sweep_valid_before ?? 0) + 30) return undefined
+    await db
+      .updateTable('tip')
+      .set({ refund_transaction_hash: null, updated_at: new Date().toISOString() })
+      .where('refund_transaction_hash', '=', hash)
+      .where('refunded_at', 'is', null)
+      .execute()
+  }
+  // This try sends its own transaction.
+  await db
+    .updateTable('claimable_account')
+    .set({
+      sweep_kind: input.kind,
+      sweep_transaction_hash: null,
+      sweep_valid_before: null,
+      updated_at: new Date().toISOString(),
+    })
+    .where('id', '=', input.id)
+    .execute()
+
+  const { balances, tips, tokens } = await load()
+  // A tip still landing would arrive after the sweep, so the account waits for it.
+  if (
+    tips.some(
+      (tip) =>
+        !tip.confirmed_at &&
+        !tip.failed_at &&
+        new Date(tip.created_at).getTime() > now.getTime() - tipLandingMs,
+    )
+  )
+    return undefined
+  // A refund returns what each confirmed tip paid, the only tips known to have landed, once: Tipbot
+  // saves no transaction for a tip that failed or never confirmed.
+  const refundable = tips.filter((tip) => tip.confirmed_at && !tip.refunded_at)
+  const owed = (token: Address.Address) =>
+    refundable
+      .filter((tip) => Address.isEqual(tip.token_address as Address.Address, token))
+      .reduce((total, tip) => total + BigInt(tip.amount), 0n)
+  // Less than the confirmed tips means the balance moved, so the refund can't pay them all, moves
+  // nothing, and reopens the account, which the cron tries again.
+  if (input.kind === 'refund' && tokens.some((token) => balances.get(token)! < owed(token))) {
+    console.error('Claimable account balance is less than its tips:', input.id)
+    await reopen()
     return undefined
   }
   // More is a payment from no tip Tipbot knows of, such as a tip that looked failed but landed,
   // which stays in the account rather than going to someone who may not have sent it.
-  if (input.kind === 'refund' && tokens.some((token) => balances.get(token)! > owed(token)))
-    console.error('Claimable account holds more than its tips, which stays there:', input.id)
+  const left = tokens.some((token) => balances.get(token)! > owed(token))
   const transfers = (
     input.kind === 'forward'
       ? tokens.map((token) => ({ amount: balances.get(token)!, to: input.to, token }))
-      : confirmed.map((tip) => ({
+      : refundable.map((tip) => ({
           amount: BigInt(tip.amount),
           to: Address.checksum(tip.sender_address),
           token: Address.checksum(tip.token_address),
         }))
   ).filter((transfer) => transfer.amount > 0n)
   if (!transfers.length) {
-    await close(null)
+    if (input.kind === 'refund') await finishRefund(null, left)
+    else await close(null)
     return { kind: input.kind, transactionHash: null, transfers }
   }
 
@@ -702,9 +751,20 @@ export async function sweep(
     })
     .where('id', '=', input.id)
     .execute()
+  if (input.kind === 'refund')
+    await db
+      .updateTable('tip')
+      .set({ refund_transaction_hash: transactionHash, updated_at: new Date().toISOString() })
+      .where(
+        'id',
+        'in',
+        refundable.map((tip) => tip.id),
+      )
+      .execute()
   const receipt = await sendRawTransactionSync(client, { serializedTransaction })
   if (receipt.status !== 'success') throw new Error('Claimable account sweep reverted.')
-  await close(transactionHash)
+  if (input.kind === 'refund') await finishRefund(transactionHash, left)
+  else await close(transactionHash)
   return { kind: input.kind, transactionHash, transfers }
 }
 

@@ -8,9 +8,11 @@
 -- identity's next one. Each try leases the account for 5 minutes from `sweep_started_at`, and records
 -- its transaction's hash and `sweep_valid_before`, the time after which that transaction can no longer
 -- land, before it broadcasts, so the next try checks that transaction instead of sending another.
--- `swept_at` closes the account once its transaction lands, or once it has nothing to send. The cron
--- tries an account again no sooner than 10 minutes since `sweep_attempted_at`, so accounts it cannot
--- sweep yet don't hold up the rest.
+-- `swept_at` closes the account once its transaction lands and leaves it empty, or once it has nothing
+-- to send. A refund that leaves funds from no tip in the account sets `refunded_at` and reopens it,
+-- so its member can still claim it or forward it, and the cron refunds it again only for a newer tip.
+-- The cron tries an account again no sooner than 10 minutes since `sweep_attempted_at`, so accounts
+-- it cannot sweep yet don't hold up the rest.
 CREATE TABLE "claimable_account" (
   "id" TEXT PRIMARY KEY NOT NULL,
   "provider_identity_id" TEXT NOT NULL REFERENCES "provider_identity" ("id") ON DELETE CASCADE,
@@ -28,6 +30,7 @@ CREATE TABLE "claimable_account" (
   "sweep_started_at" TEXT,
   "sweep_transaction_hash" TEXT,
   "sweep_valid_before" INTEGER,
+  "refunded_at" TEXT,
   "created_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updated_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -51,3 +54,8 @@ ALTER TABLE "account_link_token" ADD COLUMN "claim_expires_at" TEXT;
 ALTER TABLE "account_link_token" ADD COLUMN "claim_interval" INTEGER;
 ALTER TABLE "account_link_token" ADD COLUMN "claim_polled_at" TEXT;
 ALTER TABLE "account_link_token" ADD COLUMN "claim_verification_uri" TEXT;
+
+-- A tip's refund from its claimable account: the refund's transaction, saved before its broadcast,
+-- and `refunded_at` once it landed, so no later refund pays the tip again.
+ALTER TABLE "tip" ADD COLUMN "refund_transaction_hash" TEXT;
+ALTER TABLE "tip" ADD COLUMN "refunded_at" TEXT;

@@ -88,6 +88,7 @@ type claimable_account = {
   key_address: string
   key_ciphertext: string
   provider_identity_id: string
+  refunded_at: string | null
   sweep_attempted_at: string | null
   sweep_kind: 'forward' | 'refund' | null
   sweep_started_at: string | null
@@ -249,6 +250,8 @@ type tip = {
   memo: string | null
   recipient_id: string
   recipient_member_id: string
+  refund_transaction_hash: string | null
+  refunded_at: string | null
   sender_id: string
   sender_member_id: string
   sponsorship_memo: string | null
