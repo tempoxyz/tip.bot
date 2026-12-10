@@ -182,6 +182,18 @@ export async function handleTipRequest(
   Timing.mark('tip_ms')
   Timing.set('source', input.source ?? 'command')
   const db = DB.create(env.DB)
+  // The settings workspace is read alongside the workspace instead of after it.
+  const settingsWorkspacePromise =
+    input.settingsProviderId &&
+    input.settingsProviderId !== (input.workspaceProviderId ?? input.providerId)
+      ? db
+          .selectFrom('workspace')
+          .selectAll()
+          .where('provider', '=', input.provider)
+          .where('provider_id', '=', input.settingsProviderId)
+          .executeTakeFirstOrThrow()
+      : null
+  settingsWorkspacePromise?.catch(() => {})
   const workspace =
     (await db
       .selectFrom('workspace')
@@ -212,14 +224,7 @@ export async function handleTipRequest(
         .where('id', '=', id)
         .executeTakeFirstOrThrow()
     })())
-  const settingsWorkspace = input.settingsProviderId
-    ? await db
-        .selectFrom('workspace')
-        .selectAll()
-        .where('provider', '=', input.provider)
-        .where('provider_id', '=', input.settingsProviderId)
-        .executeTakeFirstOrThrow()
-    : workspace
+  const settingsWorkspace = (await settingsWorkspacePromise) ?? workspace
   const executionWorkspace = {
     ...workspace,
     chain_id: input.chainId ?? settingsWorkspace.chain_id,
@@ -376,6 +381,18 @@ export async function handleTipBatchRequest(
   Timing.set('source', input.source)
   Timing.set('recipients', input.recipients.length)
   const db = DB.create(env.DB)
+  // The settings workspace is read alongside the workspace instead of after it.
+  const settingsWorkspacePromise =
+    input.settingsProviderId &&
+    input.settingsProviderId !== (input.workspaceProviderId ?? input.providerId)
+      ? db
+          .selectFrom('workspace')
+          .selectAll()
+          .where('provider', '=', input.provider)
+          .where('provider_id', '=', input.settingsProviderId)
+          .executeTakeFirstOrThrow()
+      : null
+  settingsWorkspacePromise?.catch(() => {})
   const workspace =
     (await db
       .selectFrom('workspace')
@@ -406,14 +423,7 @@ export async function handleTipBatchRequest(
         .where('id', '=', id)
         .executeTakeFirstOrThrow()
     })())
-  const settingsWorkspace = input.settingsProviderId
-    ? await db
-        .selectFrom('workspace')
-        .selectAll()
-        .where('provider', '=', input.provider)
-        .where('provider_id', '=', input.settingsProviderId)
-        .executeTakeFirstOrThrow()
-    : workspace
+  const settingsWorkspace = (await settingsWorkspacePromise) ?? workspace
   const executionWorkspace = {
     ...workspace,
     chain_id: input.chainId ?? settingsWorkspace.chain_id,

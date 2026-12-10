@@ -3047,18 +3047,23 @@ export async function processSlackReaction(
     existingReceiptWorkspace?.provider_id ??
     reaction.authorizations?.find((authorization) => authorization.team_id)?.team_id ??
     reaction.team_id
-  const workspace = await db
-    .selectFrom('workspace')
-    .selectAll()
-    .where('provider', '=', 'slack')
-    .where('provider_id', '=', providerId)
-    .executeTakeFirst()
+  // Each D1 query is a network round trip, so read the workspace and its emoji at once.
+  const [workspace, reactionTipConfigs] = await Promise.all([
+    db
+      .selectFrom('workspace')
+      .selectAll()
+      .where('provider', '=', 'slack')
+      .where('provider_id', '=', providerId)
+      .executeTakeFirst(),
+    db
+      .selectFrom('reaction_tip_config')
+      .innerJoin('workspace', 'workspace.id', 'reaction_tip_config.workspace_id')
+      .select(['reaction_tip_config.amount', 'reaction_tip_config.emoji'])
+      .where('workspace.provider', '=', 'slack')
+      .where('workspace.provider_id', '=', providerId)
+      .execute(),
+  ])
   if (!workspace) return
-  const reactionTipConfigs = await db
-    .selectFrom('reaction_tip_config')
-    .select(['amount', 'emoji'])
-    .where('workspace_id', '=', workspace.id)
-    .execute()
   const reactionTipConfig = (
     reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
   ).find((config) => config.emoji === reaction.reaction)
@@ -3088,55 +3093,9 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
   const installation = await getSlack().getInstallation(provider.id)
   if (!installation) return
 
-  const slackConnectActor = isReceiptBoostReaction(event.reaction)
-    ? { blocked: false as const, external: false as const }
-    : await Slack.resolveConnectActor({
-        apiUrl: env.SLACK_API_URL,
-        channelId: event.item.channel,
-        getInstallation: (providerId) => getSlack().getInstallation(providerId),
-        providerId: provider.id,
-        providerUserId: event.user,
-        withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
-      })
-  if (slackConnectActor.blocked) return
-  if (slackConnectActor.external) {
-    const senderWorkspace = await db
-      .selectFrom('workspace')
-      .selectAll()
-      .where('provider', '=', 'slack')
-      .where('provider_id', '=', slackConnectActor.providerId)
-      .executeTakeFirst()
-    if (!senderWorkspace) return
-    if (senderWorkspace.installed_at) {
-      await postSlackEphemeral(
-        provider.id,
-        event.item.channel,
-        event.user,
-        'Payment not sent. Use your workspace’s Tipbot app to send payments here.',
-      )
-      return
-    }
-    const sender = await db
-      .selectFrom('member')
-      .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
-      .select('member.id')
-      .where('member.workspace_id', '=', senderWorkspace.id)
-      .where('member.provider_user_id', '=', event.user)
-      .where('provider_identity.account_id', 'is not', null)
-      .executeTakeFirst()
-    if (!sender) return
-    workspace = senderWorkspace
-  }
-
-  const conversation = await Slack.getConversationInfo({
-    apiUrl: env.SLACK_API_URL,
-    botToken: installation.botToken,
-    channelId: event.item.channel,
-    withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
-  })
-  if (conversation.isIm || conversation.isMpim) return
-
-  const message = await (async () => {
+  // Reads the tipped message while the sender and channel lookups below run. The slower scan
+  // of recent threads waits until the reaction passes those checks.
+  const messagePromise = (async () => {
     const methods = ['conversations.replies', 'conversations.history'] as const
     for (const method of methods) {
       const body = new URLSearchParams()
@@ -3178,70 +3137,133 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
         if (message) return message
       }
     }
-    const historyBody = new URLSearchParams()
-    historyBody.set('channel', event.item.channel)
-    historyBody.set('limit', '20')
-    const historyResponse = await getSlack().withBotToken(installation.botToken, () =>
-      fetch(`${env.SLACK_API_URL}/conversations.history`, {
-        body: historyBody,
-        headers: { authorization: `Bearer ${installation.botToken}` },
-        method: 'POST',
-      }),
-    )
-    const historyJson = z.parse(
-      z.object({
-        messages: z
-          .array(
-            z.object({
-              reply_count: z.number().optional(),
-              ts: z.string().optional(),
+    return null
+  })()
+  // Read the sender's member while Slack answers; a Slack Connect sender reads it again below.
+  const localSenderPromise = getConnectedSlackMember(db, workspace.id, event.user)
+  // Awaited below; a lookup this handler returns early from must not reject unhandled.
+  messagePromise.catch(() => {})
+  localSenderPromise.catch(() => {})
+
+  const slackConnectActor = isReceiptBoostReaction(event.reaction)
+    ? { blocked: false as const, external: false as const }
+    : await Slack.resolveConnectActor({
+        apiUrl: env.SLACK_API_URL,
+        channelId: event.item.channel,
+        getInstallation: (providerId) => getSlack().getInstallation(providerId),
+        providerId: provider.id,
+        providerUserId: event.user,
+        withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
+      })
+  if (slackConnectActor.blocked) return
+  if (slackConnectActor.external) {
+    const senderWorkspace = await db
+      .selectFrom('workspace')
+      .selectAll()
+      .where('provider', '=', 'slack')
+      .where('provider_id', '=', slackConnectActor.providerId)
+      .executeTakeFirst()
+    if (!senderWorkspace) return
+    if (senderWorkspace.installed_at) {
+      await postSlackEphemeral(
+        provider.id,
+        event.item.channel,
+        event.user,
+        'Payment not sent. Use your workspace’s Tipbot app to send payments here.',
+      )
+      return
+    }
+    const sender = await db
+      .selectFrom('member')
+      .innerJoin('provider_identity', 'provider_identity.id', 'member.provider_identity_id')
+      .select('member.id')
+      .where('member.workspace_id', '=', senderWorkspace.id)
+      .where('member.provider_user_id', '=', event.user)
+      .where('provider_identity.account_id', 'is not', null)
+      .executeTakeFirst()
+    if (!sender) return
+    workspace = senderWorkspace
+  }
+
+  // resolveConnectActor already read the channel; receipt boosts skip it.
+  const conversation =
+    ('conversation' in slackConnectActor && slackConnectActor.conversation) ||
+    (await Slack.getConversationInfo({
+      apiUrl: env.SLACK_API_URL,
+      botToken: installation.botToken,
+      channelId: event.item.channel,
+      withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
+    }))
+  if (conversation.isIm || conversation.isMpim) return
+
+  const message =
+    (await messagePromise) ??
+    (await (async () => {
+      const historyBody = new URLSearchParams()
+      historyBody.set('channel', event.item.channel)
+      historyBody.set('limit', '20')
+      const historyResponse = await getSlack().withBotToken(installation.botToken, () =>
+        fetch(`${env.SLACK_API_URL}/conversations.history`, {
+          body: historyBody,
+          headers: { authorization: `Bearer ${installation.botToken}` },
+          method: 'POST',
+        }),
+      )
+      const historyJson = z.parse(
+        z.object({
+          messages: z
+            .array(
+              z.object({
+                reply_count: z.number().optional(),
+                ts: z.string().optional(),
+              }),
+            )
+            .optional(),
+          ok: z.boolean().optional(),
+        }),
+        await historyResponse.json(),
+      )
+      if (historyJson.ok) {
+        for (const parentMessage of historyJson.messages ?? []) {
+          if (!parentMessage.ts || !parentMessage.reply_count) continue
+          const repliesBody = new URLSearchParams()
+          repliesBody.set('channel', event.item.channel)
+          repliesBody.set('limit', '100')
+          repliesBody.set('ts', parentMessage.ts)
+          const repliesResponse = await getSlack().withBotToken(installation.botToken, () =>
+            fetch(`${env.SLACK_API_URL}/conversations.replies`, {
+              body: repliesBody,
+              headers: { authorization: `Bearer ${installation.botToken}` },
+              method: 'POST',
             }),
           )
-          .optional(),
-        ok: z.boolean().optional(),
-      }),
-      await historyResponse.json(),
-    )
-    if (historyJson.ok) {
-      for (const parentMessage of historyJson.messages ?? []) {
-        if (!parentMessage.ts || !parentMessage.reply_count) continue
-        const repliesBody = new URLSearchParams()
-        repliesBody.set('channel', event.item.channel)
-        repliesBody.set('limit', '100')
-        repliesBody.set('ts', parentMessage.ts)
-        const repliesResponse = await getSlack().withBotToken(installation.botToken, () =>
-          fetch(`${env.SLACK_API_URL}/conversations.replies`, {
-            body: repliesBody,
-            headers: { authorization: `Bearer ${installation.botToken}` },
-            method: 'POST',
-          }),
-        )
-        const repliesJson = z.parse(
-          z.object({
-            messages: z
-              .array(
-                z.object({
-                  bot_id: z.string().optional(),
-                  blocks: z.unknown().optional(),
-                  subtype: z.string().optional(),
-                  text: z.string().optional(),
-                  thread_ts: z.string().optional(),
-                  ts: z.string().optional(),
-                  user: z.string().optional(),
-                }),
-              )
-              .optional(),
-            ok: z.boolean().optional(),
-          }),
-          await repliesResponse.json(),
-        )
-        if (!repliesJson.ok) continue
-        const message = repliesJson.messages?.find((message) => message.ts === event.item.ts)
-        if (message) return message
+          const repliesJson = z.parse(
+            z.object({
+              messages: z
+                .array(
+                  z.object({
+                    bot_id: z.string().optional(),
+                    blocks: z.unknown().optional(),
+                    subtype: z.string().optional(),
+                    text: z.string().optional(),
+                    thread_ts: z.string().optional(),
+                    ts: z.string().optional(),
+                    user: z.string().optional(),
+                  }),
+                )
+                .optional(),
+              ok: z.boolean().optional(),
+            }),
+            await repliesResponse.json(),
+          )
+          if (!repliesJson.ok) continue
+          const message = repliesJson.messages?.find((message) => message.ts === event.item.ts)
+          if (message) return message
+        }
       }
-    }
-    return { thread_ts: event.item.ts, user: event.item_user }
-  })()
+      return { thread_ts: event.item.ts, user: event.item_user }
+    })())
+
   if (isReceiptBoostReaction(event.reaction)) {
     const receipt = await (async () => {
       // Prefer the receipt index recorded when Tipbot posted the receipt.
@@ -3578,7 +3600,10 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     return
   }
 
-  const sender = await getConnectedSlackMember(db, workspace.id, event.user)
+  const sender =
+    workspace.id === context.workspace.id
+      ? await localSenderPromise
+      : await getConnectedSlackMember(db, workspace.id, event.user)
   if (!sender) {
     await postSlackEphemeral(
       provider.id,
