@@ -1,9 +1,14 @@
 import { sql } from 'kysely'
-import { Address, Base64, Hex, Secp256k1, Signature } from 'ox'
+import { Address, Base64, Hash, Hex, Secp256k1, Signature } from 'ox'
 import { AccountConfig, KeyAuthorization, TxEnvelopeTempo } from 'ox/tempo'
-import { createClient, decodeFunctionData, http } from 'viem'
+import { createClient, decodeFunctionData, http, TransactionReceiptNotFoundError } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { sendTransactionSync } from 'viem/actions'
+import {
+  getTransactionReceipt,
+  prepareTransactionRequest,
+  sendRawTransactionSync,
+  signTransaction,
+} from 'viem/actions'
 import { Abis, Account, Actions, Addresses } from 'viem/tempo'
 import * as AccessKey from '#/lib/accessKey.ts'
 import * as Nanoid from '#/lib/nanoid.ts'
@@ -18,8 +23,11 @@ const deviceGrantType = 'urn:ietf:params:oauth:grant-type:device_code'
 /** How long a sweep waits since an account's latest tip started, so that the tip's row exists. */
 export const tipGraceMs = 60 * 1000 // 1 minute
 
-/** How long a sweep waits for an unconfirmed tip to land before it counts the tip as landed. */
+/** How long a sweep waits for an unconfirmed tip to land before it moves the account anyway. */
 const tipLandingMs = 10 * 60 * 1000 // 10 minutes
+
+/** How long one try of a sweep holds its account, longer than its transaction can take to land. */
+export const sweepLeaseMs = 5 * 60 * 1000 // 5 minutes
 
 /**
  * Whether tips to a member without a wallet go to a claimable account. Off until Tempo ID serves
@@ -60,24 +68,12 @@ export async function getOrCreate(
   env: Pick<Env, 'SECRET_KEY'>,
   db: DB.Type,
   input: { chainId: number; expiresAt: string; providerIdentityId: string },
-) {
-  const select = () =>
-    db
-      .selectFrom('claimable_account')
-      .innerJoin('account', 'account.id', 'claimable_account.account_id')
-      .selectAll('claimable_account')
-      .select([
-        'account.address as account_address',
-        'account.created_at as account_created_at',
-        'account.updated_at as account_updated_at',
-      ])
-      .where('claimable_account.provider_identity_id', '=', input.providerIdentityId)
-      .where('claimable_account.chain_id', '=', input.chainId)
-      .where('claimable_account.swept_at', 'is', null)
-      .executeTakeFirst()
-  const existing = await select()
-  if (existing?.claimed_at) return undefined
-  if (existing) {
+): Promise<OpenAccount | undefined> {
+  const select = () => getOpen(db, input)
+  // Marks the account as tipped and extends its window to the tip's, unless a sweep retired it
+  // first, in which case the tip opens the identity's next account.
+  const touch = async (row: OpenAccount): Promise<OpenAccount | undefined> => {
+    if (row.claimed_at) return undefined
     const now = new Date().toISOString()
     const touched = await db
       .updateTable('claimable_account')
@@ -86,17 +82,19 @@ export async function getOrCreate(
         tipped_at: now,
         updated_at: now,
       })
-      .where('id', '=', existing.id)
+      .where('id', '=', row.id)
+      .where('sweep_started_at', 'is', null)
       .where('swept_at', 'is', null)
       .executeTakeFirst()
-    // A sweep took the account first, so the tip opens the identity's next one.
     if (!touched.numUpdatedRows) return await getOrCreate(env, db, input)
     return {
-      ...existing,
-      expires_at: existing.expires_at > input.expiresAt ? existing.expires_at : input.expiresAt,
+      ...row,
+      expires_at: row.expires_at > input.expiresAt ? row.expires_at : input.expiresAt,
       tipped_at: now,
     }
   }
+  const existing = await select()
+  if (existing) return await touch(existing)
 
   const key = AccessKey.generate()
   const config = createConfig(key.address)
@@ -131,14 +129,36 @@ export async function getOrCreate(
     // The identity's open account on the chain is unique.
     .onConflict((oc) => oc.doNothing())
     .executeTakeFirst()
-  // A concurrent tip created the account first, so this address receives nothing.
-  if (!inserted.numInsertedOrUpdatedRows)
-    await db.deleteFrom('account').where('id', '=', accountId).execute()
   const row = await select()
+  // A concurrent tip created the account first, so this address receives nothing, and this tip
+  // marks and extends that account like any other.
+  if (!inserted.numInsertedOrUpdatedRows) {
+    await db.deleteFrom('account').where('id', '=', accountId).execute()
+    return row ? await touch(row) : await getOrCreate(env, db, input)
+  }
   if (!row) throw new Error('Claimable account was not created.')
-  if (row.claimed_at) return undefined
   return row
 }
+
+/** Returns the open claimable account of a provider identity on a chain, if it has one. */
+async function getOpen(db: DB.Type, input: { chainId: number; providerIdentityId: string }) {
+  return await db
+    .selectFrom('claimable_account')
+    .innerJoin('account', 'account.id', 'claimable_account.account_id')
+    .selectAll('claimable_account')
+    .select([
+      'account.address as account_address',
+      'account.created_at as account_created_at',
+      'account.updated_at as account_updated_at',
+    ])
+    .where('claimable_account.provider_identity_id', '=', input.providerIdentityId)
+    .where('claimable_account.chain_id', '=', input.chainId)
+    .where('claimable_account.sweep_started_at', 'is', null)
+    .where('claimable_account.swept_at', 'is', null)
+    .executeTakeFirst()
+}
+
+type OpenAccount = NonNullable<Awaited<ReturnType<typeof getOpen>>>
 
 /**
  * Returns the claim that Tempo ID registers: the account, its configuration, and the owner's key,
@@ -425,13 +445,17 @@ export async function isClaimed(
 }
 
 /**
- * Sweeps an open claimable account's balance with its owner's key, which closes it: `refund` returns
- * each tip to its sender, and `forward` sends the whole balance to `to`, the wallet its member
- * connected instead. Tipbot's fee payer pays the fee, so every tip leaves whole. Returns `undefined`
- * for an account that is closed, claimed, or claimed onchain without its link, which only its member
- * can spend and which this marks as claimed. Returns `undefined` too for an account that is not
- * ready yet: one tipped in the last minute, one with a tip still landing, or, for a refund, one whose
- * pending-tip window a new tip extended.
+ * Sweeps a claimable account's balance with its owner's key: `refund` returns each tip to its
+ * sender, and `forward` sends the whole balance to `to`, the wallet its member connected instead.
+ * Tipbot's fee payer pays the fee, so every tip leaves whole. The first try retires the account, so
+ * new tips open the identity's next one, and the account closes once a try's transaction lands, or
+ * once it has nothing to send.
+ *
+ * Returns `undefined` when the account stays open after this try: it is closed or claimed, it was
+ * claimed onchain without its link, which this marks as claimed, another try holds it, it was tipped
+ * in the last minute or has a tip still landing, an earlier try's transaction may still land, a
+ * refund's pending-tip window hasn't ended, or a refund finds a balance other than its confirmed
+ * tips', which it leaves for someone to check rather than guess who paid what.
  */
 export async function sweep(
   env: Pick<
@@ -450,12 +474,10 @@ export async function sweep(
 ) {
   const row = await db
     .selectFrom('claimable_account')
-    .innerJoin('account', 'account.id', 'claimable_account.account_id')
-    .selectAll('claimable_account')
-    .select('account.address as account_address')
-    .where('claimable_account.id', '=', input.id)
-    .where('claimable_account.claimed_at', 'is', null)
-    .where('claimable_account.swept_at', 'is', null)
+    .select(['account_id', 'chain_id', 'config', 'key_ciphertext'])
+    .where('id', '=', input.id)
+    .where('claimed_at', 'is', null)
+    .where('swept_at', 'is', null)
     .executeTakeFirst()
   if (!row) return undefined
   const config = getConfig(row)
@@ -471,124 +493,198 @@ export async function sweep(
     await db
       .updateTable('claimable_account')
       .set({ claimed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-      .where('id', '=', row.id)
+      .where('id', '=', input.id)
       .where('claimed_at', 'is', null)
       .where('swept_at', 'is', null)
       .execute()
     return undefined
   }
 
-  // Taking the row first keeps one sweep of the account, such as a connect's and the cron's. A tip
-  // marks the account before it inserts its row, so a minute later the row is there to see, and a
-  // tip that marks it after the take opens the identity's next account instead.
+  // Each try leases the account, so one try at a time moves it, such as a connect's and the cron's,
+  // and a try cut off frees it when its lease ends. A tip marks the account before it inserts its
+  // row, so a minute later that row is there to see, and a tip after the first lease opens the
+  // identity's next account instead.
   const now = new Date()
-  const taken = await db
+  const leased = await db
     .updateTable('claimable_account')
-    .set({ sweep_kind: input.kind, swept_at: now.toISOString(), updated_at: now.toISOString() })
-    .where('id', '=', row.id)
+    .set({
+      // A try that may have sent its transaction keeps its kind until the next try checks it.
+      sweep_kind: sql<
+        'forward' | 'refund'
+      >`case when ${sql.ref('sweep_transaction_hash')} is null then ${input.kind} else ${sql.ref('sweep_kind')} end`,
+      sweep_started_at: now.toISOString(),
+      updated_at: now.toISOString(),
+    })
+    .where('id', '=', input.id)
     .where('claimed_at', 'is', null)
     .where('swept_at', 'is', null)
     .where('tipped_at', '<=', new Date(now.getTime() - tipGraceMs).toISOString())
+    .where((eb) =>
+      eb.or([
+        eb('sweep_started_at', 'is', null),
+        eb('sweep_started_at', '<=', new Date(now.getTime() - sweepLeaseMs).toISOString()),
+      ]),
+    )
     .$if(input.kind === 'refund', (qb) => qb.where('expires_at', '<=', now.toISOString()))
     .executeTakeFirst()
-  if (!taken.numUpdatedRows) return undefined
-  // A failed or early sweep leaves the account open, so the next sweep tries again.
-  const release = () =>
-    db
-      .updateTable('claimable_account')
-      .set({ sweep_kind: null, swept_at: null, updated_at: new Date().toISOString() })
-      .where('id', '=', row.id)
-      .execute()
-  try {
-    // Tips that may have landed count, all but those that failed, so a tip whose confirmation
-    // never came back still returns to its sender.
-    const tips = await db
-      .selectFrom('tip')
-      .innerJoin('account', 'account.id', 'tip.sender_id')
-      .select([
-        'account.address as sender_address',
-        'tip.amount',
-        'tip.confirmed_at',
-        'tip.created_at',
-        'tip.token_address',
-      ])
-      .where('tip.recipient_id', '=', row.account_id)
-      .where('tip.chain_id', '=', row.chain_id)
-      .where('tip.failed_at', 'is', null)
-      .orderBy('tip.created_at', 'asc')
-      .execute()
-    // A tip still landing would arrive after the sweep, so the account waits for it.
-    if (
-      tips.some(
-        (tip) =>
-          !tip.confirmed_at && new Date(tip.created_at).getTime() > now.getTime() - tipLandingMs,
-      )
-    ) {
-      await release()
-      return undefined
-    }
-    const tokens = [...new Set(tips.map((tip) => Address.checksum(tip.token_address)))]
-    const balances = new Map(
-      await Promise.all(
-        tokens.map(
-          async (token) =>
-            [token, (await Actions.token.getBalance(client, { account, token })).amount] as const,
-        ),
-      ),
-    )
-    const transfers = (() => {
-      if (input.kind === 'forward')
-        return tokens.map((token) => ({ amount: balances.get(token)!, to: input.to, token }))
-      // Each tip returns to its sender, oldest first, as far as the balance covers it.
-      const remaining = new Map(balances)
-      return tips.map((tip) => {
-        const token = Address.checksum(tip.token_address)
-        const amount =
-          BigInt(tip.amount) < remaining.get(token)! ? BigInt(tip.amount) : remaining.get(token)!
-        remaining.set(token, remaining.get(token)! - amount)
-        return { amount, to: Address.checksum(tip.sender_address), token }
-      })
-    })().filter((transfer) => transfer.amount > 0n)
-    const transactionHash = await (async () => {
-      if (!transfers.length) return null
-      const feePayerPrivateKey = Tempo.getFeePayerPrivateKey(env, row.chain_id)
-      if (!feePayerPrivateKey) throw new Error('Tipbot fee payer is not configured.')
-      const receipt = await sendTransactionSync(client, {
-        account: Account.fromConfig({
-          owners: [
-            {
-              owner: Account.fromSecp256k1(await AccessKey.decrypt(env, row.key_ciphertext)),
-              weight: 1,
-            },
-          ],
-          salt: config.salt,
-          threshold: config.threshold,
-        }),
-        calls: transfers.map((transfer) =>
-          Actions.token.transfer.call({
-            amount: transfer.amount,
-            to: transfer.to,
-            token: transfer.token,
-          }),
-        ),
-        chain: Tempo.getChain(row.chain_id),
-        feePayer: privateKeyToAccount(feePayerPrivateKey),
-        feeToken: Tempo.getDefaultTokenAddress(row.chain_id),
-        nonceKey: 'expiring',
-      } as never)
-      if (receipt.status !== 'success') throw new Error('Claimable account sweep reverted.')
-      return receipt.transactionHash
-    })()
+  if (!leased.numUpdatedRows) return undefined
+  const close = async (transactionHash: Hex.Hex | null) => {
     await db
       .updateTable('claimable_account')
-      .set({ sweep_transaction_hash: transactionHash, updated_at: new Date().toISOString() })
-      .where('id', '=', row.id)
+      .set({
+        sweep_transaction_hash: transactionHash,
+        swept_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .where('id', '=', input.id)
       .execute()
-    return { kind: input.kind, transactionHash, transfers }
-  } catch (error) {
-    await release()
-    throw error
   }
+
+  // An earlier try's transaction may have landed, so this try checks it before it sends another.
+  const previous = await db
+    .selectFrom('claimable_account')
+    .select(['sweep_kind', 'sweep_transaction_hash', 'sweep_valid_before'])
+    .where('id', '=', input.id)
+    .executeTakeFirstOrThrow()
+  if (previous.sweep_transaction_hash) {
+    const hash = previous.sweep_transaction_hash as Hex.Hex
+    const receipt = await getTransactionReceipt(client, { hash }).catch((error) => {
+      if (error instanceof TransactionReceiptNotFoundError) return null
+      throw error
+    })
+    if (receipt?.status === 'success') {
+      await close(hash)
+      return { kind: previous.sweep_kind ?? input.kind, transactionHash: hash, transfers: [] }
+    }
+    // Its expiring nonce lets it land until `validBefore`, plus 30 seconds for clock skew. A
+    // reverted one moved nothing.
+    if (!receipt && Date.now() / 1000 <= (previous.sweep_valid_before ?? 0) + 30) return undefined
+  }
+  // This try sends its own transaction.
+  await db
+    .updateTable('claimable_account')
+    .set({
+      sweep_kind: input.kind,
+      sweep_transaction_hash: null,
+      sweep_valid_before: null,
+      updated_at: new Date().toISOString(),
+    })
+    .where('id', '=', input.id)
+    .execute()
+
+  const tips = await db
+    .selectFrom('tip')
+    .innerJoin('account', 'account.id', 'tip.sender_id')
+    .select([
+      'account.address as sender_address',
+      'tip.amount',
+      'tip.confirmed_at',
+      'tip.created_at',
+      'tip.failed_at',
+      'tip.token_address',
+    ])
+    .where('tip.recipient_id', '=', row.account_id)
+    .where('tip.chain_id', '=', row.chain_id)
+    .orderBy('tip.created_at', 'asc')
+    .execute()
+  // A tip still landing would arrive after the sweep, so the account waits for it.
+  if (
+    tips.some(
+      (tip) =>
+        !tip.confirmed_at &&
+        !tip.failed_at &&
+        new Date(tip.created_at).getTime() > now.getTime() - tipLandingMs,
+    )
+  )
+    return undefined
+  // Every token a tip tried, since a tip that looked failed may have landed.
+  const tokens = [...new Set(tips.map((tip) => Address.checksum(tip.token_address)))]
+  const balances = new Map(
+    await Promise.all(
+      tokens.map(
+        async (token) =>
+          [token, (await Actions.token.getBalance(client, { account, token })).amount] as const,
+      ),
+    ),
+  )
+  // A refund returns what each confirmed tip paid, the only tips known to have landed, so the
+  // balance must be exactly theirs. More means a tip that looked failed or unconfirmed landed after
+  // all, or someone else paid the account, and less means the balance moved. Either way the refund
+  // can't tell whom to pay, so it moves nothing.
+  const confirmed = tips.filter((tip) => tip.confirmed_at)
+  if (
+    input.kind === 'refund' &&
+    tokens.some(
+      (token) =>
+        balances.get(token) !==
+        confirmed
+          .filter((tip) => Address.isEqual(tip.token_address as Address.Address, token))
+          .reduce((total, tip) => total + BigInt(tip.amount), 0n),
+    )
+  ) {
+    console.error('Claimable account balance does not match its confirmed tips:', input.id)
+    return undefined
+  }
+  const transfers = (
+    input.kind === 'forward'
+      ? tokens.map((token) => ({ amount: balances.get(token)!, to: input.to, token }))
+      : confirmed.map((tip) => ({
+          amount: BigInt(tip.amount),
+          to: Address.checksum(tip.sender_address),
+          token: Address.checksum(tip.token_address),
+        }))
+  ).filter((transfer) => transfer.amount > 0n)
+  if (!transfers.length) {
+    await close(null)
+    return { kind: input.kind, transactionHash: null, transfers }
+  }
+
+  const feePayerPrivateKey = Tempo.getFeePayerPrivateKey(env, row.chain_id)
+  if (!feePayerPrivateKey) throw new Error('Tipbot fee payer is not configured.')
+  const validBefore = Math.floor(Date.now() / 1000) + 270 // 270 seconds, under an expiring nonce's 300
+  const serializedTransaction = await signTransaction(
+    client,
+    (await prepareTransactionRequest(client, {
+      account: Account.fromConfig({
+        owners: [
+          {
+            owner: Account.fromSecp256k1(await AccessKey.decrypt(env, row.key_ciphertext)),
+            weight: 1,
+          },
+        ],
+        salt: config.salt,
+        threshold: config.threshold,
+      }),
+      calls: transfers.map((transfer) =>
+        Actions.token.transfer.call({
+          amount: transfer.amount,
+          to: transfer.to,
+          token: transfer.token,
+        }),
+      ),
+      chain: Tempo.getChain(row.chain_id),
+      feePayer: privateKeyToAccount(feePayerPrivateKey),
+      feeToken: Tempo.getDefaultTokenAddress(row.chain_id),
+      nonceKey: 'expiring',
+      validBefore,
+    } as never)) as never,
+  )
+  const transactionHash = Hash.keccak256(serializedTransaction)
+  // Saved before the broadcast, so a try cut off after it checks this transaction instead of
+  // paying again.
+  await db
+    .updateTable('claimable_account')
+    .set({
+      sweep_transaction_hash: transactionHash,
+      sweep_valid_before: validBefore,
+      updated_at: new Date().toISOString(),
+    })
+    .where('id', '=', input.id)
+    .execute()
+  const receipt = await sendRawTransactionSync(client, { serializedTransaction })
+  if (receipt.status !== 'success') throw new Error('Claimable account sweep reverted.')
+  await close(transactionHash)
+  return { kind: input.kind, transactionHash, transfers }
 }
 
 /**

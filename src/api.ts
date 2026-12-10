@@ -386,6 +386,10 @@ export const api = new Hono<AppEnv>()
       }
       if (poll.status === 'failed') return await failed(poll.message)
       if (poll.status === 'claim') {
+        // A sweep that started may still send the account's balance away, so the account is no
+        // longer the member's to claim.
+        if (claimable.sweep_started_at)
+          return await failed('This account is closing, so it can no longer be claimed.')
         const verified = Claim.verify({
           config,
           keyAddress: claimable.key_address,
@@ -2134,6 +2138,8 @@ async function getUnclaimedAccount(
     .where('claimable_account.provider_identity_id', '=', input.providerIdentityId)
     .where('claimable_account.chain_id', '=', input.chainId)
     .where('claimable_account.claimed_at', 'is', null)
+    // A sweep that started retires the account, even before its transaction lands.
+    .where('claimable_account.sweep_started_at', 'is', null)
     .where('claimable_account.swept_at', 'is', null)
     .executeTakeFirst()
 }

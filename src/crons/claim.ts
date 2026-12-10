@@ -35,6 +35,17 @@ export async function sweepClaimableAccounts(env: Env, _ctx?: ExecutionContext) 
       '<=',
       new Date(now.getTime() - Claim.tipGraceMs).toISOString(),
     )
+    // Another try holds the account until its lease ends.
+    .where((eb) =>
+      eb.or([
+        eb('claimable_account.sweep_started_at', 'is', null),
+        eb(
+          'claimable_account.sweep_started_at',
+          '<=',
+          new Date(now.getTime() - Claim.sweepLeaseMs).toISOString(),
+        ),
+      ]),
+    )
     .where((eb) =>
       eb.or([
         eb('claimable_account.sweep_attempted_at', 'is', null),

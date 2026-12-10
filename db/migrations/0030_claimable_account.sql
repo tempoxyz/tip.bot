@@ -2,10 +2,15 @@
 -- owner is a key that Tipbot keeps, until the member claims it through Tempo ID. The claim keeps the
 -- key as Tipbot's access key, and moves the account to the member's passkey. An account that nobody
 -- claims by `expires_at`, the expiry of its tips' pending-tip window, refunds its tips to their
--- senders, and one whose member connects another wallet forwards its balance there: both sweep it,
--- which closes it. A sweep waits a minute since `tipped_at`, the start of its latest tip, so that
--- tip's row is there to see, and the cron tries an account again no sooner than 10 minutes since
--- `sweep_attempted_at`, so accounts it cannot sweep yet don't hold up the rest.
+-- senders, and one whose member connects another wallet forwards its balance there: both sweep it.
+-- A sweep waits a minute since `tipped_at`, the start of its latest tip, so that tip's row is there
+-- to see. Its first try sets `sweep_started_at`, which retires the account: new tips open the
+-- identity's next one. Each try leases the account for 5 minutes from `sweep_started_at`, and records
+-- its transaction's hash and `sweep_valid_before`, the time after which that transaction can no longer
+-- land, before it broadcasts, so the next try checks that transaction instead of sending another.
+-- `swept_at` closes the account once its transaction lands, or once it has nothing to send. The cron
+-- tries an account again no sooner than 10 minutes since `sweep_attempted_at`, so accounts it cannot
+-- sweep yet don't hold up the rest.
 CREATE TABLE "claimable_account" (
   "id" TEXT PRIMARY KEY NOT NULL,
   "provider_identity_id" TEXT NOT NULL REFERENCES "provider_identity" ("id") ON DELETE CASCADE,
@@ -20,15 +25,18 @@ CREATE TABLE "claimable_account" (
   "sweep_attempted_at" TEXT,
   "swept_at" TEXT,
   "sweep_kind" TEXT CHECK ("sweep_kind" IN ('forward', 'refund')),
+  "sweep_started_at" TEXT,
   "sweep_transaction_hash" TEXT,
+  "sweep_valid_before" INTEGER,
   "created_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updated_at" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- An identity has one account on a chain that is open or claimed, and a swept one makes room for another.
+-- An identity has one account on a chain that is open or claimed, and a retired one makes room for
+-- another.
 CREATE UNIQUE INDEX "claimable_account_provider_identity_chain"
   ON "claimable_account" ("provider_identity_id", "chain_id")
-  WHERE "swept_at" IS NULL;
+  WHERE "sweep_started_at" IS NULL AND "swept_at" IS NULL;
 
 CREATE INDEX "claimable_account_expires_at"
   ON "claimable_account" ("expires_at")

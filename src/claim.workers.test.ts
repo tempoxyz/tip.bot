@@ -4,7 +4,7 @@ import { HttpResponse, http as mswHttp, passthrough } from 'msw'
 import { Base64, Secp256k1, Signature } from 'ox'
 import { AccountConfig, SignatureEnvelope, TxEnvelopeTempo } from 'ox/tempo'
 import { createClient, http, parseUnits } from 'viem'
-import { getGasPrice, sendRawTransactionSync } from 'viem/actions'
+import { getGasPrice, getTransactionReceipt, sendRawTransactionSync } from 'viem/actions'
 import { Account, Actions } from 'viem/tempo'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { api } from '#/api.ts'
@@ -552,7 +552,7 @@ test('waits for a tip still landing and tries the account again after 10 minutes
   const getRow = () =>
     db
       .selectFrom('claimable_account')
-      .select(['sweep_attempted_at', 'swept_at'])
+      .select(['sweep_attempted_at', 'sweep_started_at', 'swept_at'])
       .where('id', '=', claimable.id)
       .executeTakeFirstOrThrow()
 
@@ -568,15 +568,23 @@ test('waits for a tip still landing and tries the account again after 10 minutes
   const backingOff = await getRow()
   await db
     .updateTable('claimable_account')
-    .set({ sweep_attempted_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() }) // 10 minutes ago
+    .set({
+      sweep_attempted_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(), // 10 minutes ago
+      sweep_started_at: new Date(Date.now() - Claim.sweepLeaseMs).toISOString(),
+    })
     .where('id', '=', claimable.id)
     .execute()
   await sweepClaimableAccounts(env)
 
-  expect(waiting).toEqual({ sweep_attempted_at: expect.any(String), swept_at: null })
+  expect(waiting).toEqual({
+    sweep_attempted_at: expect.any(String),
+    sweep_started_at: expect.any(String),
+    swept_at: null,
+  })
   expect(backingOff).toEqual(waiting)
   await expect(getRow()).resolves.toEqual({
     sweep_attempted_at: expect.any(String),
+    sweep_started_at: expect.any(String),
     swept_at: expect.any(String),
   })
   await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
@@ -634,6 +642,237 @@ test('queues tips for a member who claimed an account and disconnected it', asyn
     .where('provider_identity_id', '=', claimable.provider_identity_id)
     .execute()
   expect(accounts).toEqual([{ id: claimable.id }])
+}, 30_000) // 30 seconds
+
+test("checks a sweep's recorded transaction before it sends another", async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await expireClaimableAccount(claimable.id)
+  const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+  // The try was cut off after its transaction landed, and its lease ended.
+  await db
+    .updateTable('claimable_account')
+    .set({
+      sweep_started_at: new Date(Date.now() - Claim.sweepLeaseMs).toISOString(),
+      swept_at: null,
+    })
+    .where('id', '=', claimable.id)
+    .execute()
+  await fundClaimableAccount(claimable.account_address)
+  const balance = await getBalance(claimable.account_address)
+
+  const again = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(swept?.transactionHash).toMatch(/^0x[0-9a-f]{64}$/)
+  // The hash saved before the broadcast is the one that landed.
+  await expect(
+    getTransactionReceipt(tempo, { hash: swept!.transactionHash! }),
+  ).resolves.toMatchObject({ status: 'success', transactionHash: swept!.transactionHash })
+  expect(again).toEqual({ kind: 'refund', transactionHash: swept!.transactionHash, transfers: [] })
+  await expect(getBalance(claimable.account_address)).resolves.toBe(balance)
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['sweep_transaction_hash', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({
+    sweep_transaction_hash: swept!.transactionHash,
+    swept_at: expect.any(String),
+  })
+}, 60_000) // 60 seconds
+
+test('waits for a recorded transaction that may still land before it sends another', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await expireClaimableAccount(claimable.id)
+  // A try saved its transaction and was cut off, maybe before its broadcast.
+  const record = (validBefore: number) =>
+    db
+      .updateTable('claimable_account')
+      .set({
+        sweep_kind: 'refund',
+        sweep_started_at: new Date(Date.now() - Claim.sweepLeaseMs).toISOString(),
+        sweep_transaction_hash: `0x${'ab'.repeat(32)}`,
+        sweep_valid_before: validBefore,
+      })
+      .where('id', '=', claimable.id)
+      .execute()
+  const sender = Account.fromSecp256k1(Constants.tip.senderRootPrivateKey).address
+  const before = await getBalance(sender)
+
+  await record(Math.floor(Date.now() / 1000) + 60) // 60 seconds from now
+  const waiting = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+  await record(Math.floor(Date.now() / 1000) - 60) // 60 seconds ago
+  const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(waiting).toBeUndefined()
+  expect(swept?.transactionHash).toMatch(/^0x[0-9a-f]{64}$/)
+  expect(swept?.transactionHash).not.toBe(`0x${'ab'.repeat(32)}`)
+  await expect(getBalance(sender)).resolves.toBe(before + 10_000n)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
+}, 60_000) // 60 seconds
+
+test('retries a sweep cut off while a newer account is open', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await expireClaimableAccount(claimable.id)
+  // A try retired the account and was cut off before it sent anything.
+  await db
+    .updateTable('claimable_account')
+    .set({
+      sweep_kind: 'refund',
+      sweep_started_at: new Date(Date.now() - Claim.sweepLeaseMs).toISOString(),
+    })
+    .where('id', '=', claimable.id)
+    .execute()
+  await sendTip({ recipientProviderUserId })
+  const next = await getClaimableAccount(recipientProviderUserId)
+
+  await sweepClaimableAccounts(env)
+
+  expect(next.id).not.toBe(claimable.id)
+  await expect(getBalance(claimable.account_address)).resolves.toBe(0n)
+  await expect(getBalance(next.account_address)).resolves.toBe(10_000n)
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['id', 'swept_at'])
+      .where('id', 'in', [claimable.id, next.id])
+      .orderBy('created_at', 'asc')
+      .execute(),
+  ).resolves.toEqual([
+    { id: claimable.id, swept_at: expect.any(String) },
+    { id: next.id, swept_at: null },
+  ])
+}, 60_000) // 60 seconds
+
+test('leaves a refund whose balance does not match its confirmed tips', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  // Someone else paid the account too.
+  await fundClaimableAccount(claimable.account_address)
+  await expireClaimableAccount(claimable.id)
+  const balance = await getBalance(claimable.account_address)
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  const swept = await Claim.sweep(env, db, { id: claimable.id, kind: 'refund' })
+
+  expect(swept).toBeUndefined()
+  expect(error).toHaveBeenCalledWith(
+    'Claimable account balance does not match its confirmed tips:',
+    claimable.id,
+  )
+  await expect(getBalance(claimable.account_address)).resolves.toBe(balance)
+  await expect(
+    db
+      .selectFrom('claimable_account')
+      .select(['sweep_started_at', 'sweep_transaction_hash', 'swept_at'])
+      .where('id', '=', claimable.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({
+    sweep_started_at: expect.any(String),
+    sweep_transaction_hash: null,
+    swept_at: null,
+  })
+}, 60_000) // 60 seconds
+
+test('extends the account that concurrent tips share', async () => {
+  const identity = await factory.provider_identity.insert({
+    provider_user_id: `U${Nanoid.generate()}`,
+    provider_workspace_id: providerId,
+  })
+  const expiresAt = (days: number) =>
+    new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+
+  const accounts = await Promise.all([
+    Claim.getOrCreate(env, db, {
+      chainId: Tempo.chainLookup.localnet,
+      expiresAt: expiresAt(1), // 1 day
+      providerIdentityId: identity.id,
+    }),
+    Claim.getOrCreate(env, db, {
+      chainId: Tempo.chainLookup.localnet,
+      expiresAt: expiresAt(2), // 2 days
+      providerIdentityId: identity.id,
+    }),
+  ])
+
+  expect(accounts[0]?.id).toBe(accounts[1]?.id)
+  const rows = await db
+    .selectFrom('claimable_account')
+    .select(['expires_at', 'id'])
+    .where('provider_identity_id', '=', identity.id)
+    .execute()
+  expect(rows).toHaveLength(1)
+  expect(new Date(rows[0]!.expires_at).getTime()).toBeGreaterThan(Date.now() + 24 * 60 * 60 * 1000)
+}, 30_000) // 30 seconds
+
+test('starts no claim of an account a sweep retired', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimable = await getClaimableAccount(recipientProviderUserId)
+  await db
+    .updateTable('claimable_account')
+    .set({ sweep_kind: 'refund', sweep_started_at: new Date().toISOString() })
+    .where('id', '=', claimable.id)
+    .execute()
+  const tempoId = mockTempoId({
+    owner: Account.fromSecp256k1(Secp256k1.randomPrivateKey()).address,
+  })
+  const { link, token } = await createLink(claimable.member_id)
+  // The link starts Tempo ID's sign-in instead, whose session object the mock doesn't reach.
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  const start = await client.api.account.link[':token'].start.$get({ param: { token } })
+
+  expect(start.headers.get('location') ?? '').not.toContain('status=claim')
+  expect(tempoId.claims).toEqual([])
+  await expect(
+    db
+      .selectFrom('account_link_token')
+      .select('claimable_account_id')
+      .where('id', '=', link.id)
+      .executeTakeFirstOrThrow(),
+  ).resolves.toEqual({ claimable_account_id: null })
+}, 30_000) // 30 seconds
+
+test('sends no tip to an account a member claimed on another chain', async () => {
+  await connectSender()
+  const recipientProviderUserId = `U${Nanoid.generate()}`
+  await sendTip({ recipientProviderUserId })
+  const claimed = await getClaimableAccount(recipientProviderUserId)
+  // The member claimed the account on another chain, so it is their wallet there alone.
+  await db
+    .updateTable('claimable_account')
+    .set({ chain_id: Tempo.chainLookup.testnet, claimed_at: new Date().toISOString() })
+    .where('id', '=', claimed.id)
+    .execute()
+  await db
+    .updateTable('provider_identity')
+    .set({ account_id: claimed.account_id })
+    .where('id', '=', claimed.provider_identity_id)
+    .execute()
+
+  const result = await sendTip({ recipientProviderUserId })
+
+  expect(result).toEqual(expect.objectContaining({ ok: true }))
+  const next = await getClaimableAccount(recipientProviderUserId)
+  expect(next).toEqual(
+    expect.objectContaining({ chain_id: Tempo.chainLookup.localnet, claimed_at: null }),
+  )
+  expect(next.id).not.toBe(claimed.id)
+  await expect(getBalance(claimed.account_address)).resolves.toBe(10_000n)
+  await expect(getBalance(next.account_address)).resolves.toBe(10_000n)
 }, 30_000) // 30 seconds
 
 /**
