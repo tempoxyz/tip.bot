@@ -9,6 +9,7 @@ allowBuilds:
   protobufjs@7.5.8: true
   protobufjs@7.6.3: true
   protobufjs@7.6.5: true
+  protobufjs@7.6.6: true
   sharp@0.34.5: true
   ssh2@1.17.0: true
   vue-demi@0.14.10: true
@@ -86,7 +87,7 @@ overrides:
   nanoid@<3.3.18: 3.3.18
   'nanoid@>=4.0.0 <5.1.16': 5.1.16
   postcss: 8.5.23
-  protobufjs: 7.6.5
+  protobufjs: 7.6.6
   qs: 6.16.2
   shell-quote: 1.11.0
   # Miniflare pins an older sharp; keep the patched release until it upgrades.
