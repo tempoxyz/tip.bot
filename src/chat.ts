@@ -1875,6 +1875,10 @@ const handlers = {
         `${getSlackCommand(env.HOST)} @account 0.005 USDC for coffee`,
         'Send custom token with memo',
       ],
+      [
+        `${getSlackCommand(env.HOST)} @account 0.005 :tipbot_eur:`,
+        'Send in euros; :tipbot_usd: sends dollars and :tipbot_gbp: pounds',
+      ],
     ]
     const reactionTipConfigs = await getReactionTipConfigs(ctx.db, workspace?.id)
     const mentionExampleRows = [
@@ -1901,20 +1905,35 @@ const handlers = {
         'Send by reacting to a message',
       ],
     ]
-    const missingTokenEmoji = await (async () => {
-      // Token icons show at full size once the workspace adds their `tipbot_*` emoji
+    const [missingTokenEmoji, missingCurrencyEmoji] = await (async () => {
+      // Token icons show at full size, and currency emoji tip, once the workspace adds their
+      // `tipbot_*` emoji
       const installation = await getSlack().getInstallation(ctx.provider.id)
-      if (!installation) return []
+      if (!installation) return [[], []]
       const emojiNames = await getTokenEmojiNames(installation.botToken)
-      return Slack.tokenIcons.filter(
-        (token) =>
-          Tempo.isAllowedToken(workspace?.chain_id ?? Tempo.chainLookup.mainnet, token.address) &&
-          !emojiNames.has(token.emoji),
-      )
+      const chainId = workspace?.chain_id ?? Tempo.chainLookup.mainnet
+      return [
+        Slack.tokenIcons.filter(
+          (token) => Tempo.isAllowedToken(chainId, token.address) && !emojiNames.has(token.emoji),
+        ),
+        ['tipbot_usd', 'tipbot_eur', 'tipbot_gbp'].filter(
+          (emoji) => Tempo.getCurrencyEmojiTokenAddress(chainId, emoji) && !emojiNames.has(emoji),
+        ),
+      ]
     })()
-    const tokenEmojiText = missingTokenEmoji.length
-      ? `*Token icons* To show token icons at full size, download these and add them as custom emoji with the same names (workspace menu › Tools & settings › Customize workspace › Emoji): ${missingTokenEmoji.map((token) => `<https://${env.HOST}/tokens/${token.file}.png|${token.emoji}>`).join(', ')}`
-      : undefined
+    const tokenEmojiText =
+      [
+        ...(missingTokenEmoji.length
+          ? [
+              `*Token icons* To show token icons at full size, download these and add them as custom emoji with the same names (workspace menu › Tools & settings › Customize workspace › Emoji): ${missingTokenEmoji.map((token) => `<https://${env.HOST}/tokens/${token.file}.png|${token.emoji}>`).join(', ')}`,
+            ]
+          : []),
+        ...(missingCurrencyEmoji.length
+          ? [
+              `*Currency emoji* To tip in a currency by reacting or naming it, download these and add them as custom emoji with the same names: ${missingCurrencyEmoji.map((emoji) => `<https://${env.HOST}/emoji/${emoji}.png|${emoji}>`).join(', ')}`,
+            ]
+          : []),
+      ].join('\n\n') || undefined
     const body = new URLSearchParams()
     body.set('channel', event.channel.id.replace(/^slack:/, ''))
     body.set(
@@ -3122,9 +3141,20 @@ export async function processSlackReaction(
       .execute(),
   ])
   if (!workspace) return
-  const reactionTipConfig = (
-    reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
-  ).find((config) => config.emoji === reaction.reaction)
+  const reactionTipConfig = (() => {
+    const configs = reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
+    const config = configs.find((config) => config.emoji === reaction.reaction)
+    if (config) return config
+    // Tipbot's banknote emoji, such as :tipbot_eur:, tip the :dollar: amount in their currency
+    // until the workspace sets their own amount.
+    if (
+      !reaction.reaction.startsWith('tipbot_') ||
+      !Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, reaction.reaction)
+    )
+      return undefined
+    const dollar = configs.find((config) => config.emoji === 'dollar')
+    return dollar ? { amount: dollar.amount, emoji: reaction.reaction } : undefined
+  })()
   if (!reactionTipConfig && !isReceiptBoostReaction(reaction.reaction)) return
   await handleSlackReactionTip(reaction, {
     db,
@@ -3718,6 +3748,8 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
       senderProviderUserId: sender.providerUserId,
       settingsProviderId: provider.id,
       source: 'reaction',
+      tokenAddress:
+        Tempo.getCurrencyEmojiTokenAddress(context.workspace.chain_id, event.reaction) ?? undefined,
       workspaceProviderId: workspace.provider_id,
     }).catch(failOnLastAttempt)
     if (result.ok && result.status === 'queued') {
@@ -3804,6 +3836,8 @@ async function handleSlackReactionTip(event: Slack.ReactionEvent, context: React
     senderProviderUserId: sender.providerUserId,
     settingsProviderId: provider.id,
     source: 'reaction',
+    tokenAddress:
+      Tempo.getCurrencyEmojiTokenAddress(context.workspace.chain_id, event.reaction) ?? undefined,
     workspaceProviderId: workspace.provider_id,
   }).catch(failOnLastAttempt)
 
@@ -7895,9 +7929,15 @@ async function getReactionTipConfigs(db: DB.Type, workspaceId: string | undefine
   return [...Tip.defaultReactionTipConfigs]
 }
 
-function reactionTipConfigsText(configs: ReactionTipConfig[]) {
+function reactionTipConfigsText(
+  workspace: DB_gen.Selectable.workspace,
+  configs: ReactionTipConfig[],
+) {
   return configs
-    .map((config) => `:${config.emoji}: \`:${config.emoji}:\` → ${formatAmount(config.amount)}`)
+    .map(
+      (config) =>
+        `:${config.emoji}: \`:${config.emoji}:\` → ${Slack.formatReactionTipAmount(workspace, config)}`,
+    )
     .join('\n')
 }
 
@@ -7920,7 +7960,7 @@ async function configCard(
             ['Network', networkLabel],
             ['Default token', token.symbol],
             ['Default amount', formatAmount(workspace.default_amount)],
-            ['Reaction tips', reactionTipConfigsText(reactionTipConfigs)],
+            ['Reaction tips', reactionTipConfigsText(workspace, reactionTipConfigs)],
           ],
         }),
         ...(options?.canEdit
@@ -7940,7 +7980,7 @@ async function configCard(
           : []),
       ],
     }),
-    fallbackText: `Network ${networkLabel}\nDefault token ${token.symbol} ${Tempo.explorerLink(workspace.chain_id, tokenAddress)}\nDefault amount ${formatAmount(workspace.default_amount)}\nReaction tips ${reactionTipConfigsText(reactionTipConfigs)}${options?.updated ? '\nWorkspace settings updated' : ''}`,
+    fallbackText: `Network ${networkLabel}\nDefault token ${token.symbol} ${Tempo.explorerLink(workspace.chain_id, tokenAddress)}\nDefault amount ${formatAmount(workspace.default_amount)}\nReaction tips ${reactionTipConfigsText(workspace, reactionTipConfigs)}${options?.updated ? '\nWorkspace settings updated' : ''}`,
   }
 }
 
@@ -7976,7 +8016,10 @@ async function postConfigEphemeral(
                     { name: config.emoji, type: 'emoji' },
                     { text: ' ', type: 'text' },
                     { style: { code: true }, text: `:${config.emoji}:`, type: 'text' },
-                    { text: ` → ${formatAmount(config.amount)}`, type: 'text' },
+                    {
+                      text: ` → ${Slack.formatReactionTipAmount(workspace, config)}`,
+                      type: 'text',
+                    },
                   ]),
                   type: 'rich_text_section',
                 },
@@ -8019,7 +8062,7 @@ function configFallbackText(
 ) {
   const tokenAddress =
     workspace.default_token_address ?? Tempo.getDefaultTokenAddress(workspace.chain_id)
-  return `Setting Value\nNetwork ${configNetworkLabel(workspace)}\nDefault token ${configToken(workspace).symbol} ${Tempo.explorerLink(workspace.chain_id, tokenAddress)}\nDefault amount ${formatAmount(workspace.default_amount)}\nReaction tips ${reactionTipConfigsText(reactionTipConfigs)}${options?.updated ? '\nWorkspace settings updated' : ''}`
+  return `Setting Value\nNetwork ${configNetworkLabel(workspace)}\nDefault token ${configToken(workspace).symbol} ${Tempo.explorerLink(workspace.chain_id, tokenAddress)}\nDefault amount ${formatAmount(workspace.default_amount)}\nReaction tips ${reactionTipConfigsText(workspace, reactionTipConfigs)}${options?.updated ? '\nWorkspace settings updated' : ''}`
 }
 
 function configNetworkLabel(workspace: DB_gen.Selectable.workspace) {

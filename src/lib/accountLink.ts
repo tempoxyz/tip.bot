@@ -45,6 +45,13 @@ export async function signKeyAuthorization(
           period: input.periodSeconds ?? reusableAccessKeyPeriodSeconds,
           token: tokenAddress,
         },
+        ...[
+          Tempo.getAccessKeyFeeLimit(
+            input.chainId,
+            tokenAddress,
+            input.periodSeconds ?? reusableAccessKeyPeriodSeconds,
+          ),
+        ].filter((limit) => limit !== undefined),
       ],
       scopes: [
         { address: tokenAddress, selector: AbiFunction.getSelector('transfer(address,uint256)') },
@@ -93,6 +100,13 @@ export async function verifyKeyAuthorization(input: {
           period: input.periodSeconds ?? reusableAccessKeyPeriodSeconds,
           token: tokenAddress,
         },
+        ...[
+          Tempo.getAccessKeyFeeLimit(
+            input.chainId,
+            tokenAddress,
+            input.periodSeconds ?? reusableAccessKeyPeriodSeconds,
+          ),
+        ].filter((limit) => limit !== undefined),
       ],
       scopes: [
         { address: tokenAddress, selector: AbiFunction.getSelector('transfer(address,uint256)') },

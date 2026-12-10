@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import * as Slack from '#/lib/slack.ts'
+import * as Tempo from '#/lib/tempo.ts'
 
 test('classifies invalid Slack destinations as non-retryable', () => {
   expect(
@@ -153,4 +154,13 @@ test('names the default token only when the workspace has its emoji', () => {
       type: 'section',
     },
   ])
+})
+
+test('formats reaction tip amounts in their currency emoji currency', () => {
+  const workspace = { chain_id: Tempo.chainLookup.mainnet, default_token_address: null }
+  expect(Slack.formatReactionTipAmount(workspace, { amount: 10_000, emoji: 'tipbot_eur' })).toBe(
+    '€0.01',
+  )
+  expect(Slack.formatReactionTipAmount(workspace, { amount: 10_000, emoji: 'pound' })).toBe('£0.01')
+  expect(Slack.formatReactionTipAmount(workspace, { amount: 1_000, emoji: 'pizza' })).toBe('$0.001')
 })

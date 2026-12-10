@@ -4,12 +4,25 @@ import { tempo, tempoLocalnet, tempoModerato } from 'viem/tempo/chains'
 export const addressLookup = {
   alphaUsd: Address.checksum('0x20c0000000000000000000000000000000000001'),
   betaUsd: Address.checksum('0x20c0000000000000000000000000000000000002'),
+  eurcE: Address.checksum('0x20c0000000000000000000001621e21f71cf12fb'),
+  gbpa: Address.checksum('0x20c0000000000000000000000a6da882d075a4c3'),
   ousd: Address.checksum('0x20c0000000000000000000006a37DA5C996874BE'),
   pathUsd: Address.checksum('0x20c0000000000000000000000000000000000000'),
   thetaUsd: Address.checksum('0x20c0000000000000000000000000000000000003'),
   usdcE: Address.checksum('0x20C000000000000000000000b9537d11c60E8b50'),
   usdt0: Address.checksum('0x20c00000000000000000000014f22ca97301eb73'),
 } as const
+
+/** US dollar tokens, which Tempo takes fees in, OUSD first as the default. */
+export const usdTokenAddresses = [
+  addressLookup.ousd,
+  addressLookup.pathUsd,
+  addressLookup.usdcE,
+  addressLookup.usdt0,
+  addressLookup.alphaUsd,
+  addressLookup.betaUsd,
+  addressLookup.thetaUsd,
+]
 
 export const chainLookup = {
   localnet: tempoLocalnet.id,
@@ -70,6 +83,8 @@ export function isAllowedToken(chainId: number, tokenAddress: string) {
   const token = Address.checksum(tokenAddress)
   if (chainId === chainLookup.mainnet)
     return [
+      addressLookup.eurcE,
+      addressLookup.gbpa,
       addressLookup.ousd,
       addressLookup.pathUsd,
       addressLookup.usdcE,
@@ -101,8 +116,15 @@ export function getTokenAddress(
   const address = Address.validate(value) ? Address.checksum(value) : null
   if (address && isAllowedToken(chainId, address)) return address
 
+  // Currency emoji, such as `:tipbot_eur:` or `:euro:`, pick their currency's token.
+  const emoji = value.match(/^:([a-z0-9_+-]+):(?::skin-tone-[2-6]:)?$/i)?.[1]?.toLowerCase()
+  if (emoji) return getCurrencyEmojiTokenAddress(chainId, emoji)
+
   const normalized = value.toLowerCase().replace(/[.\-_\s]/g, '')
   const tokenAddress = (() => {
+    if (normalized === 'eurc' || normalized === 'eurce' || normalized === 'eur')
+      return addressLookup.eurcE
+    if (normalized === 'gbpa' || normalized === 'gbp') return addressLookup.gbpa
     if (normalized === 'ousd' || normalized === 'openusd') return addressLookup.ousd
     if (normalized === 'pathusd' || normalized === 'path') return addressLookup.pathUsd
     if (normalized === 'usd')
@@ -120,7 +142,38 @@ export function getTokenAddress(
   return null
 }
 
+/**
+ * Returns the fee allowance an access key for a non-dollar token, such as EURC.e, also carries.
+ * Tempo takes fees only in dollar tokens and counts a self-paid fee against the key's limits, so
+ * without it the key cannot pay its own fee when sponsorship fails.
+ */
+export function getAccessKeyFeeLimit(chainId: number, tokenAddress: string, period: number) {
+  if (getTokenMetadataFallback(tokenAddress).currency === 'USD') return undefined
+  return { limit: 100_000n, period, token: getDefaultTokenAddress(chainId) } // $0.10
+}
+
+/**
+ * Returns the token a currency emoji tips in on a chain: the banknotes (`:dollar:`, `:euro:`,
+ * `:pound:`) and Tipbot's own (`:tipbot_usd:`, `:tipbot_eur:`, `:tipbot_gbp:`). Dollars tip in
+ * OUSD, the mainnet and testnet default. Returns null for other emoji, and for currencies with no
+ * allowed token on the chain, such as euros on testnet.
+ */
+export function getCurrencyEmojiTokenAddress(chainId: number, emoji: string) {
+  const tokenAddress = (() => {
+    if (['dollar', 'tipbot_usd'].includes(emoji)) return getDefaultTokenAddress(chainId)
+    if (['euro', 'tipbot_eur'].includes(emoji)) return addressLookup.eurcE
+    if (['pound', 'tipbot_gbp'].includes(emoji)) return addressLookup.gbpa
+    return null
+  })()
+  if (tokenAddress && isAllowedToken(chainId, tokenAddress)) return tokenAddress
+  return null
+}
+
 export function getTokenMetadataFallback(tokenAddress: string) {
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.eurcE))
+    return { currency: 'EUR', symbol: 'EURC.e' }
+  if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.gbpa))
+    return { currency: 'GBP', symbol: 'GBPA' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.ousd))
     return { currency: 'USD', symbol: 'OUSD' }
   if (Address.isEqual(Address.checksum(tokenAddress), addressLookup.pathUsd))

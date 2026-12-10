@@ -231,6 +231,21 @@ export function formatTokenAmount(
   return `${formatCurrencyAmount(input.amount, input.currency)} ${input.symbol}`
 }
 
+/** Formats a reaction tip amount in its emoji's currency, such as `€0.01` for `:tipbot_eur:`. */
+export function formatReactionTipAmount(
+  workspace: { chain_id: number; default_token_address: string | null },
+  config: { amount: number; emoji: string },
+) {
+  const tokenAddress =
+    Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, config.emoji) ??
+    workspace.default_token_address ??
+    Tempo.getDefaultTokenAddress(workspace.chain_id)
+  return formatCurrencyAmount(
+    formatAmount(config.amount),
+    Tempo.getTokenMetadataFallback(tokenAddress).currency,
+  )
+}
+
 /** Returns a token's `:tipbot_*:` emoji when the workspace added it. */
 export function tokenEmoji(symbol: string, emojiNames: ReadonlySet<string>) {
   const emoji = tokenIcons.find(
@@ -665,7 +680,7 @@ async function buildHomeView(input: {
   const reactionTipText = (
     reactionTipConfigs.length ? reactionTipConfigs : Tip.defaultReactionTipConfigs
   )
-    .map((config) => `:${config.emoji}: (${formatAmount(config.amount)})`)
+    .map((config) => `:${config.emoji}: (${formatReactionTipAmount(workspace, config)})`)
     .join(', ')
 
   const member = await db
@@ -723,14 +738,12 @@ async function buildHomeView(input: {
     (async () => {
       // Fetch balances for every token allowed in this workspace, falling back to RPC.
       const tokens = [
-        { address: Tempo.addressLookup.ousd, label: 'OUSD' },
-        { address: Tempo.addressLookup.pathUsd, label: 'PathUSD' },
-        { address: Tempo.addressLookup.usdcE, label: 'USDC.e' },
-        { address: Tempo.addressLookup.usdt0, label: 'USDT0' },
-        { address: Tempo.addressLookup.alphaUsd, label: 'AlphaUSD' },
-        { address: Tempo.addressLookup.betaUsd, label: 'BetaUSD' },
-        { address: Tempo.addressLookup.thetaUsd, label: 'ThetaUSD' },
-      ].filter((token) => Tempo.isAllowedToken(workspace.chain_id, token.address))
+        ...Tempo.usdTokenAddresses,
+        Tempo.addressLookup.eurcE,
+        Tempo.addressLookup.gbpa,
+      ]
+        .filter((address) => Tempo.isAllowedToken(workspace.chain_id, address))
+        .map((address) => ({ address, label: Tempo.getTokenMetadataFallback(address).symbol }))
       const balances = await Tapimo.getTokenBalances(input.env, workspace.chain_id, accountAddress)
       if (balances)
         return tokens.map((token) => ({
@@ -775,55 +788,57 @@ async function buildHomeView(input: {
     db
       .selectFrom('tip')
       .select([
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.workspace_id', '=', workspace.id)
       .where('tip.recipient_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .executeTakeFirstOrThrow(),
+      .groupBy('tip.token_address')
+      .execute(),
     db
       .selectFrom('tip')
       .select([
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.workspace_id', '=', workspace.id)
       .where('tip.sender_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .executeTakeFirstOrThrow(),
+      .groupBy('tip.token_address')
+      .execute(),
     db
       .selectFrom('tip')
       .innerJoin('member', 'member.id', 'tip.recipient_member_id')
       .select([
         'member.provider_user_id',
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.workspace_id', '=', workspace.id)
       .where('tip.sender_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .groupBy(['member.id', 'member.provider_user_id'])
-      .orderBy('amount', 'desc')
-      .orderBy('tip_count', 'desc')
-      .orderBy('member.provider_user_id', 'asc')
-      .executeTakeFirst(),
+      .groupBy(['member.id', 'member.provider_user_id', 'tip.token_address'])
+      .execute()
+      .then(topCounterparty),
     db
       .selectFrom('tip')
       .innerJoin('member', 'member.id', 'tip.sender_member_id')
       .select([
         'member.provider_user_id',
+        'tip.token_address',
         sql<number>`coalesce(sum("tip"."amount"), 0)`.as('amount'),
         sql<number>`count("tip"."id")`.as('tip_count'),
       ])
       .where('tip.workspace_id', '=', workspace.id)
       .where('tip.recipient_member_id', '=', member.id)
       .where('tip.confirmed_at', 'is not', null)
-      .groupBy(['member.id', 'member.provider_user_id'])
-      .orderBy('amount', 'desc')
-      .orderBy('tip_count', 'desc')
-      .orderBy('member.provider_user_id', 'asc')
-      .executeTakeFirst(),
+      .groupBy(['member.id', 'member.provider_user_id', 'tip.token_address'])
+      .execute()
+      .then(topCounterparty),
     db
       .selectFrom('tip')
       .innerJoin('member as sender', 'sender.id', 'tip.sender_member_id')
@@ -863,31 +878,31 @@ async function buildHomeView(input: {
         return a.balance > b.balance ? -1 : 1
       })
       .map((b) => ({
-        text: `*${[tokenEmoji(b.label, input.emojiNames), b.label].filter(Boolean).join(' ')}*\n${formatCurrencyAmount(formatAmount(Number(b.balance)), 'USD')}`,
+        text: `*${[tokenEmoji(b.label, input.emojiNames), b.label].filter(Boolean).join(' ')}*\n${formatCurrencyAmount(formatAmount(Number(b.balance)), Tempo.getTokenMetadataFallback(b.address).currency)}`,
         type: 'mrkdwn',
       }))
 
     const statsFields = [
       {
-        text: `*Received*\n${formatCurrencyAmount(formatAmount(Number(received.amount)), 'USD')} · ${Number(received.tip_count)} ${Number(received.tip_count) === 1 ? 'tip' : 'tips'}`,
+        text: `*Received*\n${formatCurrencyTotals(received)} · ${tipCount(received)} ${tipCount(received) === 1 ? 'tip' : 'tips'}`,
         type: 'mrkdwn',
       },
       {
         text: `*Most tipped by*\n${
           mostTippedBy
-            ? `<@${mostTippedBy.provider_user_id}> · ${formatCurrencyAmount(formatAmount(Number(mostTippedBy.amount)), 'USD')}`
+            ? `<@${mostTippedBy.providerUserId}> · ${formatCurrencyTotals(mostTippedBy.rows)}`
             : 'None yet'
         }`,
         type: 'mrkdwn',
       },
       {
-        text: `*Tipped*\n${formatCurrencyAmount(formatAmount(Number(sent.amount)), 'USD')} · ${Number(sent.tip_count)} ${Number(sent.tip_count) === 1 ? 'tip' : 'tips'}`,
+        text: `*Tipped*\n${formatCurrencyTotals(sent)} · ${tipCount(sent)} ${tipCount(sent) === 1 ? 'tip' : 'tips'}`,
         type: 'mrkdwn',
       },
       {
         text: `*Most tipped*\n${
           mostTipped
-            ? `<@${mostTipped.provider_user_id}> · ${formatCurrencyAmount(formatAmount(Number(mostTipped.amount)), 'USD')}`
+            ? `<@${mostTipped.providerUserId}> · ${formatCurrencyTotals(mostTipped.rows)}`
             : 'None yet'
         }`,
         type: 'mrkdwn',
@@ -1105,4 +1120,44 @@ function tokenIconElements(text: string, host: string) {
   const after = text.slice(index).trim()
   if (after) elements.push({ text: after, type: 'mrkdwn' })
   return elements
+}
+
+/** Formats tip totals per currency, dollars first, such as `$4.2 · €1.5`. */
+function formatCurrencyTotals(rows: readonly { amount: number; token_address: string }[]) {
+  const totals = new Map<string, number>()
+  for (const row of rows) {
+    const currency = Tempo.getTokenMetadataFallback(row.token_address).currency
+    totals.set(currency, (totals.get(currency) ?? 0) + Number(row.amount))
+  }
+  if (totals.size === 0) return formatCurrencyAmount('0', 'USD')
+  return [...totals]
+    .sort(([a], [b]) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)))
+    .map(([currency, amount]) => formatCurrencyAmount(formatAmount(amount), currency))
+    .join(' · ')
+}
+
+function tipCount(rows: readonly { tip_count: number }[]) {
+  return rows.reduce((count, row) => count + Number(row.tip_count), 0)
+}
+
+/**
+ * Picks the member with the largest tip total from per-token rows, with that member's rows. The
+ * ranking adds amounts across currencies, which stablecoins keep close enough for a Home tab.
+ */
+function topCounterparty(
+  rows: { amount: number; provider_user_id: string; tip_count: number; token_address: string }[],
+) {
+  const totals = new Map<string, { amount: number; tipCount: number }>()
+  for (const row of rows) {
+    const total = totals.get(row.provider_user_id) ?? { amount: 0, tipCount: 0 }
+    total.amount += Number(row.amount)
+    total.tipCount += Number(row.tip_count)
+    totals.set(row.provider_user_id, total)
+  }
+  const top = [...totals].sort(
+    ([aId, a], [bId, b]) =>
+      b.amount - a.amount || b.tipCount - a.tipCount || aId.localeCompare(bId),
+  )[0]
+  if (!top) return undefined
+  return { providerUserId: top[0], rows: rows.filter((row) => row.provider_user_id === top[0]) }
 }
