@@ -7727,6 +7727,8 @@ export async function checkTipBatchInclusion(
     .updateTable('tip_batch')
     .set({
       failure_reason: failureReason,
+      // A reverted transaction still landed in a block, and with it any key authorization it carried.
+      included_at: receipt ? failedAt : null,
       status: 'failed',
       transaction_hash: null,
       updated_at: failedAt,
@@ -7737,7 +7739,7 @@ export async function checkTipBatchInclusion(
     .executeTakeFirst()
   if (!failed.numUpdatedRows) return
   // A transaction that never landed never used the access key's authorization either, unless
-  // another accepted batch carried it.
+  // another batch that was accepted or landed, even reverted, carried it.
   if (!receipt)
     await db
       .updateTable('access_key')
@@ -7760,7 +7762,12 @@ export async function checkTipBatchInclusion(
               .innerJoin('tip_batch', 'tip_batch.id', 'tip.batch_id')
               .select('tip.id')
               .whereRef('tip.access_key_id', '=', 'access_key.id')
-              .where('tip_batch.status', '=', 'confirmed'),
+              .where((eb) =>
+                eb.or([
+                  eb('tip_batch.status', '=', 'confirmed'),
+                  eb('tip_batch.included_at', 'is not', null),
+                ]),
+              ),
           ),
         ),
       )
@@ -8515,7 +8522,13 @@ async function settleStaleTipBatch(
     : 'Tip submission stopped before the network accepted it.'
   const failed = await db
     .updateTable('tip_batch')
-    .set({ failure_reason: failureReason, status: 'failed', updated_at: now })
+    .set({
+      failure_reason: failureReason,
+      // A reverted transaction still landed in a block, and with it any key authorization it carried.
+      included_at: receipt ? now : null,
+      status: 'failed',
+      updated_at: now,
+    })
     .where('id', '=', batch.id)
     .where('status', '=', 'submitting')
     .executeTakeFirst()

@@ -7386,6 +7386,90 @@ test('receipt drops a boost whose transaction never lands', async () => {
   expect(history.messages?.find((message) => message.ts === receiptTs)?.text).toBe(receiptText)
 }, 30_000) // 30 seconds
 
+test('a dropped tip keeps its access key authorized when a reverted tip carried the authorization', async () => {
+  const connected = await connectTipAccounts()
+  await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const sent = await db
+    .selectFrom('tip_batch')
+    .selectAll()
+    .where('workspace_id', '=', connected.workspace.id)
+    .executeTakeFirstOrThrow()
+  await expect
+    .poll(
+      async () =>
+        (
+          await db
+            .selectFrom('tip_batch')
+            .select('included_at')
+            .where('id', '=', sent.id)
+            .executeTakeFirstOrThrow()
+        ).included_at,
+      { timeout: 10_000 }, // 10 seconds
+    )
+    .not.toBeNull()
+  // Stands in for an earlier tip on the same key that landed but reverted.
+  const tip = await db
+    .selectFrom('tip')
+    .selectAll()
+    .where('batch_id', '=', sent.id)
+    .executeTakeFirstOrThrow()
+  const revertedAt = new Date().toISOString()
+  await db
+    .insertInto('tip_batch')
+    .values({
+      ...sent,
+      failure_reason: 'Tempo transaction reverted.',
+      id: Nanoid.generate(),
+      idempotency_key: `${sent.idempotency_key}:reverted`,
+      included_at: revertedAt,
+      status: 'failed',
+      transaction_hash: null,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow()
+    .then((reverted) =>
+      db
+        .insertInto('tip')
+        .values({
+          ...tip,
+          batch_id: reverted.id,
+          confirmed_at: null,
+          failed_at: revertedAt,
+          failure_reason: 'Tempo transaction reverted.',
+          id: Nanoid.generate(),
+          idempotency_key: `${tip.idempotency_key}:reverted`,
+        })
+        .execute(),
+    )
+  // Stands in for the next tip on the key being accepted six minutes ago and never landing.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      transaction_hash: `0x${'12'.repeat(32)}`,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', sent.id)
+    .execute()
+
+  await Chat.checkTipBatches()
+
+  expect(
+    await db
+      .selectFrom('tip_batch')
+      .select('status')
+      .where('id', '=', sent.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ status: 'failed' })
+  expect(
+    await db
+      .selectFrom('access_key')
+      .select('authorization_used_at')
+      .where('id', '=', connected.accessKey.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ authorization_used_at: expect.any(String) })
+}, 20_000) // 20 seconds
+
 test('cron confirms a tip a cut-off run sent by the hash it saved first', async () => {
   const connected = await connectTipAccounts()
   await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
