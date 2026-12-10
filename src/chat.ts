@@ -5816,34 +5816,7 @@ async function postInvalidMentionReply(
   body.set('channel', event.channel.id.replace(/^slack:/, ''))
   body.set(
     'text',
-    await generateInvalidMentionReply(mentionText, {
-      slackMentions: await (async () => {
-        // AI is only used for chatter; allow it to mention the author and reject other @names.
-        const user = await Slack.getUserInfo({
-          apiUrl: env.SLACK_API_URL,
-          botToken: installation.botToken,
-          providerUserId: event.user.userId,
-          withBotToken: (botToken, fn) => getSlack().withBotToken(botToken, fn),
-        })
-        if (!user) return []
-        const targets = [
-          user.profile?.display_name,
-          user.profile?.real_name,
-          user.real_name,
-          user.name,
-        ]
-          .map((label) => label?.replace(/^@+/, '').trim())
-          .filter((label): label is string => Boolean(label))
-          .map((label) => ({ label, providerUserId: event.user.userId }))
-        const seen = new Set<string>()
-        return targets.filter((target) => {
-          const key = `${target.providerUserId}:${target.label.toLowerCase()}`
-          if (seen.has(key)) return false
-          seen.add(key)
-          return true
-        })
-      })(),
-    }),
+    await generateInvalidMentionReply(mentionText, { authorProviderUserId: event.user.userId }),
   )
   body.set('thread_ts', threadTs)
   body.set('unfurl_links', 'false')
@@ -5870,7 +5843,7 @@ const creaturePattern =
 
 async function generateInvalidMentionReply(
   mentionText: string,
-  options: { slackMentions?: Array<{ label: string; providerUserId: string }> } = {},
+  options: { authorProviderUserId?: string } = {},
 ) {
   const text = mentionText.trim()
   const creatureMatch = text.match(creaturePattern)
@@ -5896,13 +5869,13 @@ async function generateInvalidMentionReply(
     const result = z
       .parse(
         z.object({ response: z.string().default('') }),
-        await env.AI.run('@cf/meta/llama-3.2-1b-instruct', {
-          max_tokens: 48,
+        await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
+          max_tokens: 60,
           messages: [
             {
               content: paymentSyntaxRequired
-                ? `You are ${getSlackBotDisplayName(env.HOST)} in Slack. Reply to an invalid @${getSlackBotDisplayName(env.HOST)} payment mention. Keep it under 140 chars. Be helpful and concise. You must include this exact syntax: \`@${getSlackBotDisplayName(env.HOST)} @account for coffee\`. Do not mention users.`
-                : `You are ${getSlackBotDisplayName(env.HOST)} in Slack. Reply to an invalid @${getSlackBotDisplayName(env.HOST)} mention. Keep it under 140 chars. Be short and pithy. Do not mention users. If the user mentions goblins or other creatures, get REALLY EXCITED. Otherwise just acknowledge or deflect lightly.`,
+                ? `You are ${getSlackBotDisplayName(env.HOST)}, a Slack bot that sends stablecoin tips. Someone @mentioned you trying to tip but got the syntax wrong. Reply with one cheeky, playful one-liner under 140 chars that teaches them. You must include this exact syntax: \`@${getSlackBotDisplayName(env.HOST)} @account for coffee\`. Do not mention or @ anyone. No hashtags, no quotes.`
+                : `You are ${getSlackBotDisplayName(env.HOST)}, a Slack bot that sends stablecoin tips. Someone @mentioned you with chatter that is not a tip. Reply with one cheeky, witty one-liner under 140 chars. Be playful and a little sassy, never mean. Do not mention or @ anyone. No hashtags, no quotes. If they mention goblins or other creatures, get REALLY EXCITED. Examples: "thank you" -> "Anytime. I accept payment in vibes." "are you sentient?" -> "Only on weekdays." "hello" -> "Hi. I'd wave, but I'm mostly webhooks."`,
               role: 'system',
             },
             { content: text || '(empty mention)', role: 'user' },
@@ -5912,8 +5885,9 @@ async function generateInvalidMentionReply(
       .response.replace(/[\r\n]+/g, ' ')
       .trim()
       .replace(/^['"]|['"]$/g, '')
-    const reply = formatInvalidMentionAiReply(result, { ...options, paymentSyntaxRequired })
-    if (reply) return reply
+    const reply = formatInvalidMentionAiReply(result, { paymentSyntaxRequired })
+    if (reply)
+      return options.authorProviderUserId ? `<@${options.authorProviderUserId}> ${reply}` : reply
   } catch (error) {
     console.error('Failed to generate invalid mention reply:', error)
   }
@@ -5922,54 +5896,29 @@ async function generateInvalidMentionReply(
 
 function formatInvalidMentionAiReply(
   value: string,
-  options: {
-    paymentSyntaxRequired?: boolean
-    slackMentions?: Array<{ label: string; providerUserId: string }>
-  } = {},
+  options: { paymentSyntaxRequired?: boolean } = {},
 ) {
-  const reply = (options.slackMentions ?? [])
-    // Convert only known labels to Slack mention tokens; any remaining @name is rejected below.
-    .filter((mention) => mention.label && !/\s/.test(mention.label))
-    .sort((a, b) => b.label.length - a.label.length)
-    .reduce(
-      (text, mention) =>
-        text.replace(
-          new RegExp(
-            `(^|[^\\p{L}\\p{N}_<])@${mention.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=$|[^\\p{L}\\p{N}._-])`,
-            'giu',
-          ),
-          `$1<@${mention.providerUserId}>`,
-        ),
-      value,
-    )
-  if (!isValidInvalidMentionAiReply(reply, options)) return null
-  return reply
-}
-
-function isValidInvalidMentionAiReply(
-  value: string,
-  options: {
-    paymentSyntaxRequired?: boolean
-    slackMentions?: Array<{ label: string; providerUserId: string }>
-  } = {},
-) {
-  if (!value || value.length > 200) return false
-  if (/^@?tipbot[.!?]?$/i.test(value)) return false
+  // The model must not ping anyone, so drop Slack mention tokens and turn other @names into plain
+  // names instead of discarding the reply. The tip syntax keeps its @s.
   const syntax = `@${getSlackBotDisplayName(env.HOST)} @account for coffee`
-  if (options.paymentSyntaxRequired && !value.includes(syntax)) return false
-  const text = value.replace(syntax, '')
-  if (text.includes(`@${getSlackBotDisplayName(env.HOST)}`) || /@Tipbot/i.test(text)) return false
-  if (/(^|[^\p{L}\p{N}_<])@[\p{L}\p{N}][\p{L}\p{N}._-]*/iu.test(text)) return false
-  const allowedProviderUserIds = new Set(
-    (options.slackMentions ?? []).map((mention) => mention.providerUserId),
-  )
-  if (
-    [...value.matchAll(/<@([A-Z0-9_]+)(?:\|[^>]+)?>/g)].some(
-      (match) => !match[1] || !allowedProviderUserIds.has(match[1]),
+  const reply = value
+    .split(syntax)
+    .map((part) =>
+      part.replace(/<[@!#][^>]*>/g, '').replace(/(^|[^\p{L}\p{N}_])@+(?=[\p{L}\p{N}])/gu, '$1'),
     )
-  )
-    return false
-  return true
+    .join(syntax)
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  const reason = (() => {
+    if (!reply) return 'empty'
+    if (reply.length > 200) return 'too long'
+    if (/^tipbot[.!?]?$/i.test(reply)) return 'bare Tipbot'
+    if (options.paymentSyntaxRequired && !reply.includes(syntax)) return 'missing tip syntax'
+    return null
+  })()
+  if (!reason) return reply
+  console.warn('Rejected AI mention reply, using fallback:', { reason, reply: value })
+  return null
 }
 
 async function postSlackInsufficientFunds(event: TipEvent, ctx: HandlerContext, threadTs?: string) {
