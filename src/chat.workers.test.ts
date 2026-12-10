@@ -7378,6 +7378,49 @@ test('receipt drops a boost whose transaction never lands', async () => {
   expect(history.messages?.find((message) => message.ts === receiptTs)?.text).toBe(receiptText)
 }, 30_000) // 30 seconds
 
+test('cron confirms a tip a cut-off run sent by the hash it saved first', async () => {
+  const connected = await connectTipAccounts()
+  await postSlashCommand(`<@${Constants.slack.memberUserId}>`)
+  const batchQuery = db
+    .selectFrom('tip_batch')
+    .select(['id', 'included_at', 'status', 'submitted_transaction_hash', 'transaction_hash'])
+    .where('workspace_id', '=', connected.workspace.id)
+  await expect
+    .poll(async () => (await batchQuery.executeTakeFirstOrThrow()).included_at, {
+      timeout: 10_000, // 10 seconds
+    })
+    .not.toBeNull()
+  const sent = await batchQuery.executeTakeFirstOrThrow()
+  // Stands in for a run that broadcast six minutes ago and stopped before recording the result.
+  await db
+    .updateTable('tip_batch')
+    .set({
+      included_at: null,
+      status: 'submitting',
+      transaction_hash: null,
+      updated_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(), // 6 minutes ago
+    })
+    .where('id', '=', sent.id)
+    .execute()
+  await db.updateTable('tip').set({ confirmed_at: null }).where('batch_id', '=', sent.id).execute()
+
+  await Chat.checkTipBatches()
+
+  expect(sent.submitted_transaction_hash).toBe(sent.transaction_hash)
+  expect(await batchQuery.executeTakeFirstOrThrow()).toMatchObject({
+    included_at: expect.any(String),
+    status: 'confirmed',
+    transaction_hash: sent.transaction_hash,
+  })
+  expect(
+    await db
+      .selectFrom('tip')
+      .select('confirmed_at')
+      .where('batch_id', '=', sent.id)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ confirmed_at: expect.any(String) })
+}, 20_000) // 20 seconds
+
 test('receipt boost uses backfilled missing receipt row', async () => {
   const originalFetch = globalThis.fetch
   const fetchSpy = vi.spyOn(globalThis, 'fetch')

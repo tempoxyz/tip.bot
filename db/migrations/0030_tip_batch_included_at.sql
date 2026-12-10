@@ -2,6 +2,10 @@
 -- transaction lands in a block. Existing confirmed batches already landed.
 ALTER TABLE "tip_batch" ADD COLUMN "included_at" TEXT;
 
+-- The hash of the transaction Tipbot is about to broadcast, so a run that stops before the network
+-- answers can still be settled by that hash.
+ALTER TABLE "tip_batch" ADD COLUMN "submitted_transaction_hash" TEXT;
+
 UPDATE "tip_batch" SET "included_at" = "updated_at" WHERE "status" = 'confirmed';
 
 -- Lets the inclusion check find accepted batches that have not landed yet.

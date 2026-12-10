@@ -287,6 +287,7 @@ export const tip_batch = z.object({
     'failed',
     'canceled',
   ]),
+  submitted_transaction_hash: z.string().nullable(),
   token_address: z.string(),
   total_amount: z.number(),
   transaction_hash: z.string().nullable(),

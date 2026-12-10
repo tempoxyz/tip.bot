@@ -7788,28 +7788,16 @@ export async function checkTipBatches() {
 
   const stale = await db
     .selectFrom('tip_batch')
-    .select('id')
-    .where('status', '=', 'submitting')
-    .where('updated_at', '<', new Date(Date.now() - tipTransactionExpiryMs).toISOString())
+    .innerJoin('workspace', 'workspace.id', 'tip_batch.workspace_id')
+    .select(['tip_batch.id', 'tip_batch.submitted_transaction_hash', 'workspace.chain_id'])
+    .where('tip_batch.status', '=', 'submitting')
+    .where('tip_batch.updated_at', '<', new Date(Date.now() - tipTransactionExpiryMs).toISOString())
     .limit(50)
     .execute()
-  if (stale.length === 0) return
-  const failedAt = new Date().toISOString()
-  const failureReason = 'Tip submission stopped before the network accepted it.'
-  const ids = stale.map((batch) => batch.id)
-  await db
-    .updateTable('tip_batch')
-    .set({ failure_reason: failureReason, status: 'failed', updated_at: failedAt })
-    .where('id', 'in', ids)
-    .where('status', '=', 'submitting')
-    .execute()
-  await db
-    .updateTable('tip')
-    .set({ failed_at: failedAt, failure_reason: failureReason, updated_at: failedAt })
-    .where('batch_id', 'in', ids)
-    .where('confirmed_at', 'is', null)
-    .where('failed_at', 'is', null)
-    .execute()
+  for (const batch of stale)
+    await settleStaleTipBatch(db, batch).catch((error: unknown) => {
+      console.error(`Stale tip batch ${batch.id} check failed:`, error)
+    })
 }
 
 export async function updateSlackPendingTipMessage(db: DB.Type, result: Tip.PendingTipClaimResult) {
@@ -8449,4 +8437,78 @@ async function notifyFailedTipBatch(db: DB.Type, batchId: string) {
     // The receipt index can point at the tipper's own message, which Tipbot cannot edit.
     if (!json.ok) console.error('Failed to update failed tip receipt:', json.error)
   }
+}
+
+/**
+ * Settles a batch that a cut-off run left submitting past its transaction's validity window. It
+ * landed if the hash saved before broadcasting has a successful receipt, and failed otherwise.
+ */
+async function settleStaleTipBatch(
+  db: DB.Type,
+  batch: { chain_id: number; id: string; submitted_transaction_hash: string | null },
+) {
+  const receipt = batch.submitted_transaction_hash
+    ? await getTransactionReceipt(
+        createClient({
+          chain: Tempo.getChain(batch.chain_id),
+          transport: http(Tempo.getRpcUrl(env, batch.chain_id)),
+        }),
+        { hash: batch.submitted_transaction_hash as `0x${string}` },
+      ).catch((error: unknown) => {
+        if (error instanceof TransactionReceiptNotFoundError) return null
+        throw error
+      })
+    : null
+  const now = new Date().toISOString()
+  if (receipt?.status === 'success') {
+    const confirmed = await db
+      .updateTable('tip_batch')
+      .set({
+        included_at: now,
+        status: 'confirmed',
+        transaction_hash: receipt.transactionHash,
+        updated_at: now,
+      })
+      .where('id', '=', batch.id)
+      .where('status', '=', 'submitting')
+      .executeTakeFirst()
+    if (!confirmed.numUpdatedRows) return
+    await db
+      .updateTable('tip')
+      .set({ confirmed_at: now, updated_at: now })
+      .where('batch_id', '=', batch.id)
+      .execute()
+    // The transaction carried the key's authorization if the key had not been used yet.
+    await db
+      .updateTable('access_key')
+      .set({ authorization_used_at: now, updated_at: now })
+      .where(
+        'id',
+        'in',
+        db
+          .selectFrom('tip')
+          .select('access_key_id')
+          .where('batch_id', '=', batch.id)
+          .where('access_key_id', 'is not', null)
+          .$narrowType<{ access_key_id: string }>(),
+      )
+      .where('authorization_used_at', 'is', null)
+      .execute()
+    return
+  }
+  const failureReason = receipt
+    ? 'Tempo transaction reverted.'
+    : 'Tip submission stopped before the network accepted it.'
+  const failed = await db
+    .updateTable('tip_batch')
+    .set({ failure_reason: failureReason, status: 'failed', updated_at: now })
+    .where('id', '=', batch.id)
+    .where('status', '=', 'submitting')
+    .executeTakeFirst()
+  if (!failed.numUpdatedRows) return
+  await db
+    .updateTable('tip')
+    .set({ failed_at: now, failure_reason: failureReason, updated_at: now })
+    .where('batch_id', '=', batch.id)
+    .execute()
 }

@@ -306,6 +306,7 @@ type tip_batch = {
   sender_member_id: string
   source: k.Generated<'command' | 'mention' | 'reaction' | 'migration'>
   status: 'pending' | 'needs_confirmation' | 'submitting' | 'confirmed' | 'failed' | 'canceled'
+  submitted_transaction_hash: string | null
   token_address: string
   total_amount: number
   transaction_hash: string | null

@@ -17,6 +17,7 @@ import {
   InsufficientFundsError,
   RpcRequestError,
   TimeoutError,
+  type Transport,
   createClient,
   http,
 } from 'viem'
@@ -1948,7 +1949,28 @@ async function submitTipBatch(
     }),
   )
   const chain = Tempo.getChain(input.workspace.chain_id)
-  const transport = http(Tempo.getRpcUrl(env, input.workspace.chain_id))
+  // Saves the hash of the signed transaction before broadcasting it, so the cron can settle a tip
+  // whose run stops before the network answers.
+  const transport: Transport = (config) => {
+    const rpc = http(Tempo.getRpcUrl(env, input.workspace.chain_id))(config)
+    return {
+      ...rpc,
+      request: (async (args, options) => {
+        if (
+          args.method === 'eth_sendRawTransaction' ||
+          args.method === 'eth_sendRawTransactionSync'
+        )
+          await db
+            .updateTable('tip_batch')
+            .set({
+              submitted_transaction_hash: Hash.keccak256((args.params as [Hex.Hex])[0]),
+            })
+            .where('id', '=', batchId)
+            .execute()
+        return rpc.request(args, options)
+      }) as typeof rpc.request,
+    }
+  }
   const client = createClient({ chain, transport })
   // Reads the balance while the rows are written; a failed read fails the tip below.
   const balance = Actions.token
