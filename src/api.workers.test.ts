@@ -1387,6 +1387,24 @@ describe('/api/chat/slack', () => {
     expect(executionCtx.waitUntil).toHaveBeenCalledTimes(1)
   })
 
+  test('reads a reinstalled Slack token right away despite the installation cache', async () => {
+    const providerId = `T${Nanoid.generate()}`
+    await Chat.getChat().initialize()
+    const installation = {
+      botToken: 'xoxb-old',
+      botUserId: Constants.slack.botUserId,
+      teamName: Constants.slack.teamName,
+    }
+    await Chat.getSlack().setInstallation(providerId, installation)
+    expect((await Chat.getSlack().getInstallation(providerId))?.botToken).toBe('xoxb-old')
+
+    await Chat.getSlack().setInstallation(providerId, { ...installation, botToken: 'xoxb-new' })
+    expect((await Chat.getSlack().getInstallation(providerId))?.botToken).toBe('xoxb-new')
+
+    await Chat.getSlack().deleteInstallation(providerId)
+    expect(await Chat.getSlack().getInstallation(providerId)).toBeNull()
+  })
+
   test('publishes workspace missing Home tab on app_home_opened', async () => {
     const providerId = `T${Nanoid.generate()}`
     await Chat.getChat().initialize()

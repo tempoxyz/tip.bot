@@ -61,7 +61,7 @@ overrides:
 packageExtensionsChecksum: sha256-Iw15SW6vUq5uKaW+yeJPA/P4vs1qAkBN1m6ItQC6JA4=
 
 patchedDependencies:
-  '@chat-adapter/slack@4.27.0': f129c43965d79b15a626b2f5e493aee5ae9b5638ff12257bd4cf6cecb048d1dd
+  '@chat-adapter/slack@4.27.0': a553a57d7cfb97edbc2f40daa82c6f6da8b64a00c97c888bf39c035e6fa9699b
   '@slack/web-api@7.15.2': 09052f9ad85fec8b14d0ab6e99277d4e7350f869955462df99337b9956fb0861
   '@tanstack/react-start@1.169.2': 71969f5056dbcf6fdf50d11d11816e96be30c1976be25a2cba793c3738726087
   emulate@0.5.0: b2fb51af97ea1d50b418f6a8216cf9423b584f2f690e7d2beec2f6e10e5ca234
@@ -76,7 +76,7 @@ importers:
         version: 1.4.1(@types/react@19.2.14)(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
       '@chat-adapter/slack':
         specifier: 4.27.0
-        version: 4.27.0(patch_hash=f129c43965d79b15a626b2f5e493aee5ae9b5638ff12257bd4cf6cecb048d1dd)
+        version: 4.27.0(patch_hash=a553a57d7cfb97edbc2f40daa82c6f6da8b64a00c97c888bf39c035e6fa9699b)
       '@emoji-mart/data':
         specifier: 1.2.1
         version: 1.2.1
@@ -4406,7 +4406,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@chat-adapter/slack@4.27.0(patch_hash=f129c43965d79b15a626b2f5e493aee5ae9b5638ff12257bd4cf6cecb048d1dd)':
+  '@chat-adapter/slack@4.27.0(patch_hash=a553a57d7cfb97edbc2f40daa82c6f6da8b64a00c97c888bf39c035e6fa9699b)':
     dependencies:
       '@chat-adapter/shared': 4.27.0
       '@slack/socket-mode': 2.0.7
