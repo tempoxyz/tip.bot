@@ -1864,20 +1864,6 @@ const handlers = {
       .where('provider_id', '=', ctx.provider.id)
       .executeTakeFirst()
 
-    const commandRows = [
-      [`${getSlackCommand(env.HOST)} @account [amount] [token] [for memo]`, 'Send payment'],
-      [`${getSlackCommand(env.HOST)} balance`, 'Show wallet balance'],
-      [`${getSlackCommand(env.HOST)} config`, 'Manage workspace configuration'],
-      [`${getSlackCommand(env.HOST)} connect`, 'Connect to Tipbot'],
-      [`${getSlackCommand(env.HOST)} disconnect`, 'Disconnect from Tipbot'],
-      [`${getSlackCommand(env.HOST)} help`, 'Show help message'],
-      [`${getSlackCommand(env.HOST)} jar [memo]`, 'Open a tip jar'],
-      [`${getSlackCommand(env.HOST)} jar @account for [memo]`, 'Open a tip jar for someone'],
-      [`${getSlackCommand(env.HOST)} leaderboard`, 'Show top tippers and recipients'],
-      [`${getSlackCommand(env.HOST)} raffle`, 'Start a raffle'],
-      [`${getSlackCommand(env.HOST)} stats`, 'Show your tip stats'],
-      [`${getSlackCommand(env.HOST)} status`, 'Check connection status'],
-    ]
     const paymentExampleRows = [
       [`${getSlackCommand(env.HOST)} @account`, 'Send default amount'],
       [`${getSlackCommand(env.HOST)} @account for coffee`, 'Send default amount with memo'],
@@ -2515,6 +2501,21 @@ const commandNames = [
   'status',
 ] as const
 const commandPattern = new RegExp(`^(${commandNames.join('|')})(?:\\s+([\\s\\S]*))?$`)
+// Shown by `/tip help`, and given to the AI so its answers about Tipbot use real commands.
+const commandRows = [
+  [`${getSlackCommand(env.HOST)} @account [amount] [token] [for memo]`, 'Send payment'],
+  [`${getSlackCommand(env.HOST)} balance`, 'Show wallet balance'],
+  [`${getSlackCommand(env.HOST)} config`, 'Manage workspace configuration'],
+  [`${getSlackCommand(env.HOST)} connect`, 'Connect to Tipbot'],
+  [`${getSlackCommand(env.HOST)} disconnect`, 'Disconnect from Tipbot'],
+  [`${getSlackCommand(env.HOST)} help`, 'Show help message'],
+  [`${getSlackCommand(env.HOST)} jar [memo]`, 'Open a tip jar'],
+  [`${getSlackCommand(env.HOST)} jar @account for [memo]`, 'Open a tip jar for someone'],
+  [`${getSlackCommand(env.HOST)} leaderboard`, 'Show top tippers and recipients'],
+  [`${getSlackCommand(env.HOST)} raffle`, 'Start a raffle'],
+  [`${getSlackCommand(env.HOST)} stats`, 'Show your tip stats'],
+  [`${getSlackCommand(env.HOST)} status`, 'Check connection status'],
+]
 const actionNames = [
   'airdrop_claim',
   'config_edit',
@@ -5813,11 +5814,25 @@ async function postInvalidMentionReply(
   const installation = await getSlack().getInstallation(ctx.channelProviderId ?? ctx.provider.id)
   if (!installation) throw new Error('Tibot app not installed for this workspace.')
 
+  const workspace = await ctx.db
+    .selectFrom('workspace')
+    .selectAll()
+    .where('provider', '=', ctx.provider.type)
+    .where('provider_id', '=', ctx.settingsProviderId ?? ctx.provider.id)
+    .executeTakeFirst()
   const body = new URLSearchParams()
   body.set('channel', event.channel.id.replace(/^slack:/, ''))
   body.set(
     'text',
-    await generateInvalidMentionReply(mentionText, { authorProviderUserId: event.user.userId }),
+    await generateInvalidMentionReply(mentionText, {
+      authorProviderUserId: event.user.userId,
+      reactionTipConfigs: await getReactionTipConfigs(ctx.db, workspace?.id),
+      workspace: {
+        chain_id: workspace?.chain_id ?? Tempo.chainLookup.mainnet,
+        default_amount: workspace?.default_amount ?? 1000, // $0.001, the column default
+        default_token_address: workspace?.default_token_address ?? null,
+      },
+    }),
   )
   body.set('thread_ts', threadTs)
   body.set('unfurl_links', 'false')
@@ -5844,39 +5859,144 @@ const creaturePattern =
 
 async function generateInvalidMentionReply(
   mentionText: string,
-  options: { authorProviderUserId?: string } = {},
+  options: {
+    authorProviderUserId?: string
+    reactionTipConfigs: readonly ReactionTipConfig[]
+    workspace: { chain_id: number; default_amount: number; default_token_address: string | null }
+  },
 ) {
   const text = mentionText.trim()
+  const bot = `@${getSlackBotDisplayName(env.HOST)}`
   const creatureMatch = text.match(creaturePattern)
   const hasPaymentWord = /\b(tip|send|pay)\b/i.test(text)
   const hasRecipientMention = /<@[A-Z0-9_]+/.test(text)
+  const isQuestion =
+    text.includes('?') ||
+    /^(are|can|could|do|does|explain|help|how|is|should|what|what's|whats|when|where|which|who|why|will|would)\b/i.test(
+      text,
+    ) ||
+    /\bhow (can|do|does|to)\b/i.test(text)
   const isSetupText = /\b(connect|configure|get started|install|link|mine|set ?up|start)\b/i.test(
     text,
   )
   const isThanksText = /^(thank you|thanks|ty|thx|thank u)\b/i.test(text)
+  // Questions about tipping get answers; only a message that looks like an attempted tip must
+  // carry the tip syntax.
+  const paymentSyntaxRequired = !isQuestion && (hasPaymentWord || hasRecipientMention)
   const fallback = (() => {
-    if (creatureMatch && (hasPaymentWord || hasRecipientMention))
-      return `${creatureMatch[0].toUpperCase()}? Excellent. For tips: \`@${getSlackBotDisplayName(env.HOST)} @account for coffee\`.`
+    if (creatureMatch && paymentSyntaxRequired)
+      return `${creatureMatch[0].toUpperCase()}? Excellent. For tips: \`${bot} @account for coffee\`.`
     if (creatureMatch) return `${creatureMatch[0].toUpperCase()}? Now we are talking.`
     if (isThanksText) return 'Anytime.'
-    if (isSetupText)
-      return `Run \`@${getSlackBotDisplayName(env.HOST)} connect\`, then try \`@${getSlackBotDisplayName(env.HOST)} @account for coffee\`.`
-    if (hasPaymentWord || hasRecipientMention)
-      return `Almost. Try \`@${getSlackBotDisplayName(env.HOST)} @account for coffee\`.`
+    if (isSetupText) return `Run \`${bot} connect\`, then try \`${bot} @account for coffee\`.`
+    if (isQuestion) return `\`${bot} help\` lists every command, token, and reaction.`
+    if (paymentSyntaxRequired) return `Almost. Try \`${bot} @account for coffee\`.`
     return 'Anytime.'
   })()
   try {
-    const paymentSyntaxRequired = hasPaymentWord || hasRecipientMention
     const result = z
       .parse(
         z.object({ response: z.string().default('') }),
         await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
-          max_tokens: 60,
+          max_tokens: 120,
           messages: [
             {
               content: paymentSyntaxRequired
-                ? `You are ${getSlackBotDisplayName(env.HOST)}, a Slack bot that sends stablecoin tips. Someone @mentioned you trying to tip but got the syntax wrong. Reply with one cheeky, playful one-liner under 140 chars that teaches them. You must include this exact syntax: \`@${getSlackBotDisplayName(env.HOST)} @account for coffee\`. Do not mention or @ anyone. No hashtags, no quotes.`
-                : `You are ${getSlackBotDisplayName(env.HOST)}, a Slack bot that sends stablecoin tips. Someone @mentioned you with chatter that is not a tip. Reply with one cheeky, witty one-liner under 140 chars. Be playful and a little sassy, never mean. Do not mention or @ anyone. No hashtags, no quotes. If they mention goblins or other creatures, get REALLY EXCITED. Examples: "thank you" -> "Anytime. I accept payment in vibes." "are you sentient?" -> "Only on weekdays." "hello" -> "Hi. I'd wave, but I'm mostly webhooks."`,
+                ? `You are ${getSlackBotDisplayName(env.HOST)}, a Slack bot that sends stablecoin tips. Someone @mentioned you trying to tip but got the syntax wrong. Reply with one cheeky, playful one-liner under 140 chars that teaches them. You must include this exact syntax: \`${bot} @account for coffee\`. Do not mention or @ anyone. No hashtags, no quotes.`
+                : [
+                    `You are ${getSlackBotDisplayName(env.HOST)}, a Slack bot that sends stablecoin tips on Tempo. Someone @mentioned you with something that is not a tip.`,
+                    `If they ask how to use ${getSlackBotDisplayName(env.HOST)}, answer correctly in one or two short sentences under 300 chars, with a dash of personality. Use only the facts and syntax in the reference below. Write commands in backticks exactly as the reference does, with @account for the recipient. Never invent commands, tokens, emoji, or amounts; if the reference does not cover it, say so and point to \`${bot} help\`.`,
+                    `Otherwise, reply with one cheeky, witty one-liner under 140 chars. Be playful and a little sassy, never mean. If they mention goblins or other creatures, get REALLY EXCITED. Examples: "thank you" -> "Anytime. I accept payment in vibes." "are you sentient?" -> "Only on weekdays." "hello" -> "Hi. I'd wave, but I'm mostly webhooks."`,
+                    `Do not mention or @ anyone; @account is only a placeholder inside commands. No hashtags, no quotes.`,
+                    '',
+                    'Reference:',
+                    // Tipbot's real syntax for this workspace: its chain's tokens, its reaction
+                    // amounts, and the commands `/tip help` lists.
+                    (() => {
+                      const workspace = options.workspace
+                      const defaultTokenAddress =
+                        workspace.default_token_address ??
+                        Tempo.getDefaultTokenAddress(workspace.chain_id)
+                      const currencyEmoji = [
+                        'dollar',
+                        'euro',
+                        'pound',
+                        'cad',
+                        'chf',
+                        'sek',
+                        'brl',
+                        'mxn',
+                      ]
+                      const tokens = [...Tempo.usdTokenAddresses, ...Tempo.nonUsdTokenAddresses]
+                        .filter((address) => Tempo.isAllowedToken(workspace.chain_id, address))
+                        .map((address) => {
+                          const token = Tempo.getTokenMetadataFallback(address)
+                          const names = [
+                            ...new Set([
+                              token.symbol,
+                              token.symbol.replace(/[.\d].*$/, ''), // USDC.e also answers to USDC
+                              token.currency.toLowerCase(),
+                            ]),
+                          ].filter(
+                            (name) =>
+                              Tempo.getTokenAddress(
+                                workspace.chain_id,
+                                name,
+                                workspace.default_token_address,
+                              ) === address,
+                          )
+                          const emoji = currencyEmoji
+                            .filter(
+                              (name) =>
+                                Tempo.getCurrencyEmojiTokenAddress(
+                                  workspace.chain_id,
+                                  name,
+                                  workspace.default_token_address,
+                                ) === address,
+                            )
+                            .map((name) => `:${name}:`)
+                          return `${[...names, ...emoji].join(' or ')} (${token.currency}${Address.isEqual(address, Address.checksum(defaultTokenAddress)) ? ', default' : ''})`
+                        })
+                      const reactions = (() => {
+                        const dollar = options.reactionTipConfigs.find(
+                          (config) => config.emoji === 'dollar',
+                        )
+                        // Slack's euro and pound banknotes tip the :dollar: amount in their currency until saved.
+                        const banknotes = ['euro', 'pound'].filter(
+                          (emoji) =>
+                            dollar &&
+                            !options.reactionTipConfigs.some((config) => config.emoji === emoji) &&
+                            Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, emoji),
+                        )
+                        return [
+                          ...options.reactionTipConfigs,
+                          ...banknotes.map((emoji) => ({ amount: dollar!.amount, emoji })),
+                        ].map(
+                          (config) =>
+                            `:${config.emoji}: ${Slack.formatReactionTipAmount(workspace, config)}`,
+                        )
+                      })()
+                      return [
+                        `- Tip: \`${bot} @account\` sends the default amount, ${Slack.formatReactionTipAmount(workspace, { amount: workspace.default_amount, emoji: '' })}. After the recipient, add an amount, then optionally a token, then optionally a memo: \`${bot} @account 0.005\`, \`${bot} @account 0.005 for coffee\`, \`${bot} @account 5 ${Tempo.getTokenMetadataFallback(defaultTokenAddress).symbol} for lunch\`. \`${getSlackCommand(env.HOST)}\` works the same way: \`${getSlackCommand(env.HOST)} @account 0.005\`. Name several people or a user group to tip each of them.`,
+                        `- Tokens and currencies here (a token needs an amount before it; a token word needs \`for\` before a memo): ${tokens.join('; ')}.`,
+                        `- Currency emoji go where the token goes and need no \`for\` before a memo: \`${bot} @account 5 :dollar: thanks\`. In Slack, ${[
+                          ['dollar', '\u{1F4B5}'],
+                          ['euro', '\u{1F4B6}'],
+                          ['pound', '\u{1F4B7}'],
+                        ]
+                          .filter((emoji) =>
+                            Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, emoji[0]!),
+                          )
+                          .map((emoji) => `${emoji[1]} is :${emoji[0]}:`)
+                          .join(' and ')}.`,
+                        `- Reactions: react to someone's message to tip them. ${reactions.join(', ')}.`,
+                        `- Boosts: react :${receiptBoostReaction}: to a Tipbot receipt to send the same tip to the same people from your wallet.`,
+                        `- Wallet: \`${bot} connect\` connects your Tempo wallet; add funds at https://wallet.tempo.xyz. \`${bot} balance\` shows it and \`${bot} disconnect\` unlinks it.`,
+                        `- Admins set the default amount, default token, and reaction amounts with \`${getSlackCommand(env.HOST)} config\`.`,
+                        `- Commands, also as \`${bot} <command>\`: ${commandRows.map((row) => `\`${row[0]}\` ${row[1]}`).join('; ')}.`,
+                      ].join('\n')
+                    })(),
+                  ].join('\n'),
               role: 'system',
             },
             { content: text || '(empty mention)', role: 'user' },
@@ -5886,7 +6006,11 @@ async function generateInvalidMentionReply(
       .response.replace(/[\r\n]+/g, ' ')
       .trim()
       .replace(/^['"]|['"]$/g, '')
-    const reply = formatInvalidMentionAiReply(result, { paymentSyntaxRequired })
+    const reply = formatInvalidMentionAiReply(result, {
+      chainId: options.workspace.chain_id,
+      defaultTokenAddress: options.workspace.default_token_address,
+      paymentSyntaxRequired,
+    })
     if (reply)
       return options.authorProviderUserId ? `<@${options.authorProviderUserId}> ${reply}` : reply
   } catch (error) {
@@ -5897,7 +6021,11 @@ async function generateInvalidMentionReply(
 
 function formatInvalidMentionAiReply(
   value: string,
-  options: { paymentSyntaxRequired?: boolean } = {},
+  options: {
+    chainId?: number
+    defaultTokenAddress?: string | null
+    paymentSyntaxRequired?: boolean
+  } = {},
 ) {
   // The model must not ping anyone. Slack pings only through <@…>, <!…>, and <#…> tokens, so drop
   // them and then every leftover < or > so none can re-form. Other @names become plain names
@@ -5915,11 +6043,52 @@ function formatInvalidMentionAiReply(
     )
     .replace(/\s{2,}/g, ' ')
     .trim()
+  // Every `@Tipbot …` or `/tip …` the model writes must be a real command with arguments its
+  // handler takes, or a tip that parses in a token this workspace's chain allows, so it cannot
+  // teach made-up syntax.
+  const inventedCommand = [...reply.matchAll(/`([^`]+)`/g)].find((match) => {
+    const code = match[1]!.trim()
+    const command = code.match(
+      new RegExp(
+        `^(?:@${getSlackBotDisplayName(env.HOST)}|${getSlackCommand(env.HOST)})(?:\\s+([\\s\\S]*))?$`,
+        'i',
+      ),
+    )
+    if (!command) return false
+    const rest = (command[1] ?? '').replace(/\s*\[[^\]]*\]/g, '').trim() // [amount] placeholders
+    if (!rest) return false
+    const commandMatch = rest.match(commandPattern)
+    if (commandMatch) {
+      // Only `jar` takes arguments: a memo, or `@account for [memo]`.
+      const args = commandMatch[2]?.trim() ?? ''
+      if (commandMatch[1] !== 'jar') return Boolean(args)
+      return args.includes('@account') && !/^@account(?:\s+for\b[\s\S]*)?$/i.test(args)
+    }
+    const chainId = options.chainId ?? Tempo.chainLookup.mainnet
+    // Mentions also accept `pay`, `send`, or `tip` before the recipient.
+    const tipText = (code.startsWith('@') ? rest.replace(/^(pay|send|tip)\s+/i, '') : rest).replace(
+      /@account\b/g,
+      '<@U000000000>',
+    )
+    const parsed = Tip.parseTipBatchText(tipText, { chainId })
+    if (!parsed) return true
+    if (parsed.token)
+      return !Tempo.getTokenAddress(chainId, parsed.token, options.defaultTokenAddress)
+    // Without a token, a memo must come from a closing `for …`. Otherwise an unknown currency,
+    // such as `5 euros` or `5 :yen:`, reads as a memo and would tip the default token.
+    if (!parsed.memo) return false
+    if (!tipText.endsWith(` for ${parsed.memo}`)) return true
+    return (
+      Tip.parseTipBatchText(tipText.slice(0, -` for ${parsed.memo}`.length), { chainId })?.memo !==
+      null
+    )
+  })
   const reason = (() => {
     if (!reply) return 'empty'
-    if (reply.length > 200) return 'too long'
+    if (reply.length > 400) return 'too long'
     if (/^@?tipbot[.!?]?$/i.test(reply)) return 'bare Tipbot'
     if (options.paymentSyntaxRequired && !reply.includes(syntax)) return 'missing tip syntax'
+    if (inventedCommand) return 'invented command'
     return null
   })()
   if (!reason) return reply

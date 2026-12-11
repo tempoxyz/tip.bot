@@ -5051,6 +5051,91 @@ test('@Tipbot mention answers setup questions with AI reply', async () => {
   await expectSlackThreadMessage(messageTs, 'Ack.')
 })
 
+test.each([
+  {
+    answer:
+      'Put an amount and token after the name: `@Tipbot @account 5 USDC` or `@Tipbot @account 5 :euro:` for euros. Fancy.',
+    question: 'how do i tip a certain token',
+  },
+  {
+    answer:
+      'Add the amount and the banknote: `@Tipbot @account 2 :cad: for poutine`. Very polite of you.',
+    question: 'can I tip in canadian dollars?',
+  },
+  {
+    answer:
+      'Add `for` and the note: `@Tipbot @account 0.01 for tacos`, or `@Tipbot tip @account for tacos`. Taco diplomacy.',
+    question: 'how do I add a note to a tip?',
+  },
+  {
+    answer:
+      'React with :money_with_wings: for $0.001, :dollar: for $0.01, or :moneybag: for $0.10. Thumbs are free.',
+    question: 'what do the reactions send',
+  },
+  {
+    answer:
+      'React :heavy_plus_sign: to a Tipbot receipt and I send the same tip to the same people from your wallet.',
+    question: 'how do boosts work',
+  },
+  {
+    answer:
+      'Run `@Tipbot connect` to link your Tempo wallet, then top up at https://wallet.tempo.xyz. `/tip help` has the rest.',
+    question: 'how do I connect a wallet',
+  },
+])('@Tipbot mention answers usage question: $question', async (input) => {
+  await db
+    .updateTable('workspace')
+    .set({ chain_id: Tempo.chainLookup.mainnet })
+    .where('provider_id', '=', providerId)
+    .execute()
+  aiRunMock.mockResolvedValueOnce({ response: input.answer } as never)
+  const messageTs = `1700000020.${Nanoid.generate().slice(0, 6)}`
+
+  const response = await postSlackAppMention({
+    messageTs,
+    text: `<@${Constants.slack.botUserId}> ${input.question}`,
+  })
+  const prompt = (aiRunMock.mock.calls[0]![1] as { messages: Array<{ content: string }> })
+    .messages[0]!.content
+
+  expect(response.status).toBe(200)
+  expect(prompt).not.toContain('got the syntax wrong')
+  for (const fact of [
+    'EURC.e or EURC or eur or :euro: (EUR)',
+    'CADD or cad or :cad: (CAD)',
+    'OUSD or usd or :dollar: (USD, default)',
+    ':money_with_wings: $0.001',
+    ':euro: €0.01',
+    'react :heavy_plus_sign: to a Tipbot receipt',
+    '`/tip jar @account for [memo]` Open a tip jar for someone',
+  ])
+    expect(prompt).toContain(fact)
+  await expectSlackThreadMessage(messageTs, `<@${Constants.slack.adminUserId}> ${input.answer}`)
+})
+
+test.each([
+  'Easy: `@Tipbot @account 5 DOGE`.',
+  'Try `/tip send @account 5`.',
+  'Euros live here: `@Tipbot @account 5 :euro:`.', // Localnet has no euro coin
+  'Just say it: `@Tipbot @account 5 euros`.', // `euros` would be a memo on a dollar tip
+  'Easy: `@Tipbot @account 5 :yen:`.',
+  'Peek with `@Tipbot stats @account`.', // stats takes no arguments
+])('@Tipbot mention falls back when AI answer invents syntax: %s', async (answer) => {
+  aiRunMock.mockResolvedValueOnce({ response: answer } as never)
+  const messageTs = `1700000021.${Nanoid.generate().slice(0, 6)}`
+
+  const response = await postSlackAppMention({
+    messageTs,
+    text: `<@${Constants.slack.botUserId}> how do i tip a certain token`,
+  })
+
+  expect(response.status).toBe(200)
+  await expectSlackThreadMessage(
+    messageTs,
+    '`@Tipbot help` lists every command, token, and reaction.',
+  )
+})
+
 test('@Tipbot mention falls back when AI returns bare Tipbot mention', async () => {
   aiRunMock.mockResolvedValueOnce({ response: '@Tipbot' } as never)
   const messageTs = `1700000013.${Nanoid.generate().slice(0, 6)}`
