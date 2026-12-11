@@ -5910,7 +5910,92 @@ async function generateInvalidMentionReply(
                     `Do not mention or @ anyone; @account is only a placeholder inside commands. No hashtags, no quotes.`,
                     '',
                     'Reference:',
-                    invalidMentionReference(options),
+                    // Tipbot's real syntax for this workspace: its chain's tokens, its reaction
+                    // amounts, and the commands `/tip help` lists.
+                    (() => {
+                      const workspace = options.workspace
+                      const defaultTokenAddress =
+                        workspace.default_token_address ??
+                        Tempo.getDefaultTokenAddress(workspace.chain_id)
+                      const currencyEmoji = [
+                        'dollar',
+                        'euro',
+                        'pound',
+                        'cad',
+                        'chf',
+                        'sek',
+                        'brl',
+                        'mxn',
+                      ]
+                      const tokens = [...Tempo.usdTokenAddresses, ...Tempo.nonUsdTokenAddresses]
+                        .filter((address) => Tempo.isAllowedToken(workspace.chain_id, address))
+                        .map((address) => {
+                          const token = Tempo.getTokenMetadataFallback(address)
+                          const names = [
+                            ...new Set([
+                              token.symbol,
+                              token.symbol.replace(/[.\d].*$/, ''), // USDC.e also answers to USDC
+                              token.currency.toLowerCase(),
+                            ]),
+                          ].filter(
+                            (name) =>
+                              Tempo.getTokenAddress(
+                                workspace.chain_id,
+                                name,
+                                workspace.default_token_address,
+                              ) === address,
+                          )
+                          const emoji = currencyEmoji
+                            .filter(
+                              (name) =>
+                                Tempo.getCurrencyEmojiTokenAddress(
+                                  workspace.chain_id,
+                                  name,
+                                  workspace.default_token_address,
+                                ) === address,
+                            )
+                            .map((name) => `:${name}:`)
+                          return `${[...names, ...emoji].join(' or ')} (${token.currency}${Address.isEqual(address, Address.checksum(defaultTokenAddress)) ? ', default' : ''})`
+                        })
+                      const reactions = (() => {
+                        const dollar = options.reactionTipConfigs.find(
+                          (config) => config.emoji === 'dollar',
+                        )
+                        // Slack's euro and pound banknotes tip the :dollar: amount in their currency until saved.
+                        const banknotes = ['euro', 'pound'].filter(
+                          (emoji) =>
+                            dollar &&
+                            !options.reactionTipConfigs.some((config) => config.emoji === emoji) &&
+                            Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, emoji),
+                        )
+                        return [
+                          ...options.reactionTipConfigs,
+                          ...banknotes.map((emoji) => ({ amount: dollar!.amount, emoji })),
+                        ].map(
+                          (config) =>
+                            `:${config.emoji}: ${Slack.formatReactionTipAmount(workspace, config)}`,
+                        )
+                      })()
+                      return [
+                        `- Tip: \`${bot} @account\` sends the default amount, ${Slack.formatReactionTipAmount(workspace, { amount: workspace.default_amount, emoji: '' })}. After the recipient, add an amount, then optionally a token, then optionally a memo: \`${bot} @account 0.005\`, \`${bot} @account 0.005 for coffee\`, \`${bot} @account 5 ${Tempo.getTokenMetadataFallback(defaultTokenAddress).symbol} for lunch\`. \`${getSlackCommand(env.HOST)}\` works the same way: \`${getSlackCommand(env.HOST)} @account 0.005\`. Name several people or a user group to tip each of them.`,
+                        `- Tokens and currencies here (a token needs an amount before it; a token word needs \`for\` before a memo): ${tokens.join('; ')}.`,
+                        `- Currency emoji go where the token goes and need no \`for\` before a memo: \`${bot} @account 5 :dollar: thanks\`. In Slack, ${[
+                          ['dollar', '\u{1F4B5}'],
+                          ['euro', '\u{1F4B6}'],
+                          ['pound', '\u{1F4B7}'],
+                        ]
+                          .filter((emoji) =>
+                            Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, emoji[0]!),
+                          )
+                          .map((emoji) => `${emoji[1]} is :${emoji[0]}:`)
+                          .join(' and ')}.`,
+                        `- Reactions: react to someone's message to tip them. ${reactions.join(', ')}.`,
+                        `- Boosts: react :${receiptBoostReaction}: to a Tipbot receipt to send the same tip to the same people from your wallet.`,
+                        `- Wallet: \`${bot} connect\` connects your Tempo wallet; add funds at https://wallet.tempo.xyz. \`${bot} balance\` shows it and \`${bot} disconnect\` unlinks it.`,
+                        `- Admins set the default amount, default token, and reaction amounts with \`${getSlackCommand(env.HOST)} config\`.`,
+                        `- Commands, also as \`${bot} <command>\`: ${commandRows.map((row) => `\`${row[0]}\` ${row[1]}`).join('; ')}.`,
+                      ].join('\n')
+                    })(),
                   ].join('\n'),
               role: 'system',
             },
@@ -5932,76 +6017,6 @@ async function generateInvalidMentionReply(
     console.error('Failed to generate invalid mention reply:', error)
   }
   return fallback
-}
-
-/** Tipbot's real syntax for this workspace: its chain's tokens, its reaction amounts, and the commands `/tip help` lists. */
-function invalidMentionReference(options: {
-  reactionTipConfigs: readonly ReactionTipConfig[]
-  workspace: { chain_id: number; default_amount: number; default_token_address: string | null }
-}) {
-  const bot = `@${getSlackBotDisplayName(env.HOST)}`
-  const workspace = options.workspace
-  const defaultTokenAddress =
-    workspace.default_token_address ?? Tempo.getDefaultTokenAddress(workspace.chain_id)
-  const currencyEmoji = ['dollar', 'euro', 'pound', 'cad', 'chf', 'sek', 'brl', 'mxn']
-  const tokens = [...Tempo.usdTokenAddresses, ...Tempo.nonUsdTokenAddresses]
-    .filter((address) => Tempo.isAllowedToken(workspace.chain_id, address))
-    .map((address) => {
-      const token = Tempo.getTokenMetadataFallback(address)
-      const names = [
-        ...new Set([
-          token.symbol,
-          token.symbol.replace(/[.\d].*$/, ''), // USDC.e also answers to USDC
-          token.currency.toLowerCase(),
-        ]),
-      ].filter(
-        (name) =>
-          Tempo.getTokenAddress(workspace.chain_id, name, workspace.default_token_address) ===
-          address,
-      )
-      const emoji = currencyEmoji
-        .filter(
-          (name) =>
-            Tempo.getCurrencyEmojiTokenAddress(
-              workspace.chain_id,
-              name,
-              workspace.default_token_address,
-            ) === address,
-        )
-        .map((name) => `:${name}:`)
-      return `${[...names, ...emoji].join(' or ')} (${token.currency}${Address.isEqual(address, Address.checksum(defaultTokenAddress)) ? ', default' : ''})`
-    })
-  const reactions = (() => {
-    const dollar = options.reactionTipConfigs.find((config) => config.emoji === 'dollar')
-    // Slack's euro and pound banknotes tip the :dollar: amount in their currency until saved.
-    const banknotes = ['euro', 'pound'].filter(
-      (emoji) =>
-        dollar &&
-        !options.reactionTipConfigs.some((config) => config.emoji === emoji) &&
-        Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, emoji),
-    )
-    return [
-      ...options.reactionTipConfigs,
-      ...banknotes.map((emoji) => ({ amount: dollar!.amount, emoji })),
-    ].map((config) => `:${config.emoji}: ${Slack.formatReactionTipAmount(workspace, config)}`)
-  })()
-  return [
-    `- Tip: \`${bot} @account\` sends the default amount, ${Slack.formatReactionTipAmount(workspace, { amount: workspace.default_amount, emoji: '' })}. After the recipient, add an amount, then optionally a token, then optionally a memo: \`${bot} @account 0.005\`, \`${bot} @account 0.005 for coffee\`, \`${bot} @account 5 ${Tempo.getTokenMetadataFallback(defaultTokenAddress).symbol} for lunch\`. \`${getSlackCommand(env.HOST)}\` works the same way: \`${getSlackCommand(env.HOST)} @account 0.005\`. Name several people or a user group to tip each of them.`,
-    `- Tokens and currencies here (a token needs an amount before it; a token word needs \`for\` before a memo): ${tokens.join('; ')}.`,
-    `- Currency emoji go where the token goes and need no \`for\` before a memo: \`${bot} @account 5 :dollar: thanks\`. In Slack, ${[
-      ['dollar', '💵'],
-      ['euro', '💶'],
-      ['pound', '💷'],
-    ]
-      .filter((emoji) => Tempo.getCurrencyEmojiTokenAddress(workspace.chain_id, emoji[0]!))
-      .map((emoji) => `${emoji[1]} is :${emoji[0]}:`)
-      .join(' and ')}.`,
-    `- Reactions: react to someone's message to tip them. ${reactions.join(', ')}.`,
-    `- Boosts: react :${receiptBoostReaction}: to a Tipbot receipt to send the same tip to the same people from your wallet.`,
-    `- Wallet: \`${bot} connect\` connects your Tempo wallet; add funds at https://wallet.tempo.xyz. \`${bot} balance\` shows it and \`${bot} disconnect\` unlinks it.`,
-    `- Admins set the default amount, default token, and reaction amounts with \`${getSlackCommand(env.HOST)} config\`.`,
-    `- Commands, also as \`${bot} <command>\`: ${commandRows.map((row) => `\`${row[0]}\` ${row[1]}`).join('; ')}.`,
-  ].join('\n')
 }
 
 function formatInvalidMentionAiReply(
@@ -6028,8 +6043,9 @@ function formatInvalidMentionAiReply(
     )
     .replace(/\s{2,}/g, ' ')
     .trim()
-  // Every `@Tipbot …` or `/tip …` the model writes must be a real command or a tip that parses,
-  // in a token this workspace's chain allows, so it cannot teach made-up syntax.
+  // Every `@Tipbot …` or `/tip …` the model writes must be a real command with arguments its
+  // handler takes, or a tip that parses in a token this workspace's chain allows, so it cannot
+  // teach made-up syntax.
   const inventedCommand = [...reply.matchAll(/`([^`]+)`/g)].find((match) => {
     const code = match[1]!.trim()
     const command = code.match(
@@ -6040,19 +6056,31 @@ function formatInvalidMentionAiReply(
     )
     if (!command) return false
     const rest = (command[1] ?? '').replace(/\s*\[[^\]]*\]/g, '').trim() // [amount] placeholders
-    if (!rest || commandPattern.test(rest)) return false
+    if (!rest) return false
+    const commandMatch = rest.match(commandPattern)
+    if (commandMatch) {
+      // Only `jar` takes arguments: a memo, or `@account for [memo]`.
+      const args = commandMatch[2]?.trim() ?? ''
+      if (commandMatch[1] !== 'jar') return Boolean(args)
+      return args.includes('@account') && !/^@account(?:\s+for\b[\s\S]*)?$/i.test(args)
+    }
     const chainId = options.chainId ?? Tempo.chainLookup.mainnet
-    const parsed = Tip.parseTipBatchText(
-      // Mentions also accept `pay`, `send`, or `tip` before the recipient.
-      (code.startsWith('@') ? rest.replace(/^(pay|send|tip)\s+/i, '') : rest).replace(
-        /@account\b/g,
-        '<@U000000000>',
-      ),
-      { chainId },
+    // Mentions also accept `pay`, `send`, or `tip` before the recipient.
+    const tipText = (code.startsWith('@') ? rest.replace(/^(pay|send|tip)\s+/i, '') : rest).replace(
+      /@account\b/g,
+      '<@U000000000>',
     )
+    const parsed = Tip.parseTipBatchText(tipText, { chainId })
     if (!parsed) return true
-    return Boolean(
-      parsed.token && !Tempo.getTokenAddress(chainId, parsed.token, options.defaultTokenAddress),
+    if (parsed.token)
+      return !Tempo.getTokenAddress(chainId, parsed.token, options.defaultTokenAddress)
+    // Without a token, a memo must come from a closing `for …`. Otherwise an unknown currency,
+    // such as `5 euros` or `5 :yen:`, reads as a memo and would tip the default token.
+    if (!parsed.memo) return false
+    if (!tipText.endsWith(` for ${parsed.memo}`)) return true
+    return (
+      Tip.parseTipBatchText(tipText.slice(0, -` for ${parsed.memo}`.length), { chainId })?.memo !==
+      null
     )
   })
   const reason = (() => {

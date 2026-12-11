@@ -5063,6 +5063,11 @@ test.each([
   },
   {
     answer:
+      'Add `for` and the note: `@Tipbot @account 0.01 for tacos`, or `@Tipbot tip @account for tacos`. Taco diplomacy.',
+    question: 'how do I add a note to a tip?',
+  },
+  {
+    answer:
       'React with :money_with_wings: for $0.001, :dollar: for $0.01, or :moneybag: for $0.10. Thumbs are free.',
     question: 'what do the reactions send',
   },
@@ -5111,6 +5116,9 @@ test.each([
   'Easy: `@Tipbot @account 5 DOGE`.',
   'Try `/tip send @account 5`.',
   'Euros live here: `@Tipbot @account 5 :euro:`.', // Localnet has no euro coin
+  'Just say it: `@Tipbot @account 5 euros`.', // `euros` would be a memo on a dollar tip
+  'Easy: `@Tipbot @account 5 :yen:`.',
+  'Peek with `@Tipbot stats @account`.', // stats takes no arguments
 ])('@Tipbot mention falls back when AI answer invents syntax: %s', async (answer) => {
   aiRunMock.mockResolvedValueOnce({ response: answer } as never)
   const messageTs = `1700000021.${Nanoid.generate().slice(0, 6)}`
