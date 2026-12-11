@@ -2069,9 +2069,15 @@ async function submitTipBatch(
                 onFetchRequest() {
                   relayStartedAt = Date.now()
                 },
-                onFetchResponse() {
+                onFetchResponse(response) {
                   Timing.add('relay_ms', Date.now() - relayStartedAt)
                   Timing.add('relay_calls', 1)
+                  // The relay's own breakdown, such as worker and database time, and the ray that
+                  // finds its trace, so a slow call can be split without sampled traces.
+                  const ray = response.headers.get('cf-ray')
+                  const serverTiming = response.headers.get('server-timing')
+                  if (ray) Timing.set('relay_ray', ray)
+                  if (serverTiming) Timing.set('relay_server_timing', serverTiming)
                 },
                 retryCount: 0,
                 timeout: 5_000, // 5 seconds
