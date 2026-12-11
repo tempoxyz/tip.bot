@@ -5082,7 +5082,7 @@ test.each([
   },
   {
     answer:
-      'Add `for` and the note: `@Tipbot @account 0.01 for tacos`. I will read it. I will judge it.',
+      'Add `for` and the note: `@Tipbot @account 0.01 for tacos`, or `@Tipbot tip @account for tacos`. I will read it. I will judge it.',
     question: 'how do I add a note to a tip?',
   },
   {
@@ -5097,7 +5097,7 @@ test.each([
   },
   {
     answer:
-      'Run `@Tipbot connect` to link your Tempo wallet, then fund it at https://wallet.tempo.xyz. Then try not to disappoint either of us.',
+      'Run `@Tipbot connect` to link your Tempo wallet, then fund it at https://wallet.tempo.xyz. `/tip help` has the rest, for the curious and the lost.',
     question: 'how do I connect a wallet',
   },
 ])('@Tipbot mention answers usage question: $question', async (input) => {
