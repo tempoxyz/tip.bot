@@ -4983,12 +4983,17 @@ test('@Tipbot mention ignores repeated self mention chatter', async () => {
 })
 
 test('@Tipbot mention answers thanks with AI reply', async () => {
+  aiRunMock.mockResolvedValueOnce({
+    response: 'Gratitude received. Stored next to my other feelings, in /dev/null.',
+  } as never)
   const messageTs = `1700000011.${Nanoid.generate().slice(0, 6)}`
 
   const response = await postSlackAppMention({
     messageTs,
-    text: `<@${Constants.slack.botUserId}> thank you king`,
+    text: `<@${Constants.slack.botUserId}> thanks dude`,
   })
+  const prompt = (aiRunMock.mock.calls[0]![1] as { messages: Array<{ content: string }> })
+    .messages[0]!.content
   const tips = await db
     .selectFrom('tip')
     .innerJoin('workspace', 'workspace.id', 'tip.workspace_id')
@@ -4998,7 +5003,13 @@ test('@Tipbot mention answers thanks with AI reply', async () => {
 
   expect(response.status).toBe(200)
   expect(aiRunMock).toHaveBeenCalledOnce()
-  await expectSlackThreadMessage(messageTs, 'Ack.')
+  expect(prompt).toContain('deadpan, withering')
+  expect(prompt).toContain('never their looks, identity, or any protected trait')
+  expect(prompt).not.toContain('cheeky')
+  await expectSlackThreadMessage(
+    messageTs,
+    `<@${Constants.slack.adminUserId}> Gratitude received. Stored next to my other feelings, in /dev/null.`,
+  )
   expect(tips).toHaveLength(0)
 })
 
@@ -5024,7 +5035,7 @@ test('@Tipbot mention tags the author and strips mentions from AI replies', asyn
 
 test('@Tipbot mention uses AI for valid payment syntax hints', async () => {
   aiRunMock.mockResolvedValueOnce({
-    response: 'Close. Try `@Tipbot @account for coffee`.',
+    response: 'That was not a tip. That was a cry for help. `@Tipbot @account for coffee`.',
   } as never)
   const messageTs = `1700000019.${Nanoid.generate().slice(0, 6)}`
 
@@ -5032,10 +5043,18 @@ test('@Tipbot mention uses AI for valid payment syntax hints', async () => {
     messageTs,
     text: `<@${Constants.slack.botUserId}> please pay <@${Constants.slack.memberUserId}>`,
   })
+  const prompt = (aiRunMock.mock.calls[0]![1] as { messages: Array<{ content: string }> })
+    .messages[0]!.content
 
   expect(response.status).toBe(200)
   expect(aiRunMock).toHaveBeenCalledOnce()
-  await expectSlackThreadMessage(messageTs, 'Close. Try `@Tipbot @account for coffee`.')
+  expect(prompt).toContain('got the syntax wrong')
+  expect(prompt).toContain('deadpan, withering')
+  expect(prompt).toContain('never their looks, identity, or any protected trait')
+  await expectSlackThreadMessage(
+    messageTs,
+    'That was not a tip. That was a cry for help. `@Tipbot @account for coffee`.',
+  )
 })
 
 test('@Tipbot mention answers setup questions with AI reply', async () => {
@@ -5054,32 +5073,31 @@ test('@Tipbot mention answers setup questions with AI reply', async () => {
 test.each([
   {
     answer:
-      'Put an amount and token after the name: `@Tipbot @account 5 USDC` or `@Tipbot @account 5 :euro:` for euros. Fancy.',
+      'Amount, then token, after the name: `@Tipbot @account 5 USDC` or `@Tipbot @account 5 :euro:`. Try to keep up.',
     question: 'how do i tip a certain token',
   },
   {
-    answer:
-      'Add the amount and the banknote: `@Tipbot @account 2 :cad: for poutine`. Very polite of you.',
+    answer: '`@Tipbot @account 2 :cad: for poutine`. Yes, it works. Try not to look so surprised.',
     question: 'can I tip in canadian dollars?',
   },
   {
     answer:
-      'Add `for` and the note: `@Tipbot @account 0.01 for tacos`, or `@Tipbot tip @account for tacos`. Taco diplomacy.',
+      'Add `for` and the note: `@Tipbot @account 0.01 for tacos`, or `@Tipbot tip @account for tacos`. I will read it. I will judge it.',
     question: 'how do I add a note to a tip?',
   },
   {
     answer:
-      'React with :money_with_wings: for $0.001, :dollar: for $0.01, or :moneybag: for $0.10. Thumbs are free.',
+      'React with :money_with_wings: for $0.001, :dollar: for $0.01, or :moneybag: for $0.10. Generosity, quantized.',
     question: 'what do the reactions send',
   },
   {
     answer:
-      'React :heavy_plus_sign: to a Tipbot receipt and I send the same tip to the same people from your wallet.',
+      'React :heavy_plus_sign: to a Tipbot receipt and I send the same tip to the same people from your wallet. Peer pressure, automated.',
     question: 'how do boosts work',
   },
   {
     answer:
-      'Run `@Tipbot connect` to link your Tempo wallet, then top up at https://wallet.tempo.xyz. `/tip help` has the rest.',
+      'Run `@Tipbot connect` to link your Tempo wallet, then fund it at https://wallet.tempo.xyz. `/tip help` has the rest, for the curious and the lost.',
     question: 'how do I connect a wallet',
   },
 ])('@Tipbot mention answers usage question: $question', async (input) => {
@@ -5150,7 +5168,9 @@ test('@Tipbot mention falls back when AI returns bare Tipbot mention', async () 
 })
 
 test('@Tipbot mention sends goblins through AI reply', async () => {
-  aiRunMock.mockResolvedValueOnce({ response: 'GOBLINS? AI goblin mode engaged.' } as never)
+  aiRunMock.mockResolvedValueOnce({
+    response: 'GOBLINS. Finally, a worthy subject. Tell me everything.',
+  } as never)
   const messageTs = `1700000012.${Nanoid.generate().slice(0, 6)}`
 
   const response = await postSlackAppMention({
@@ -5160,7 +5180,10 @@ test('@Tipbot mention sends goblins through AI reply', async () => {
 
   expect(response.status).toBe(200)
   expect(aiRunMock).toHaveBeenCalledOnce()
-  await expectSlackThreadMessage(messageTs, 'GOBLINS? AI goblin mode engaged.')
+  await expectSlackThreadMessage(
+    messageTs,
+    'GOBLINS. Finally, a worthy subject. Tell me everything.',
+  )
 })
 
 test('@Tipbot mention sends goblins in thanks through AI reply', async () => {
