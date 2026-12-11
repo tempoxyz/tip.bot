@@ -22,6 +22,7 @@ import { testClient } from 'hono/testing'
 import { AbiFunction, Address } from 'ox'
 import { KeyAuthorization } from 'ox/tempo'
 import { createClient, http, parseUnits } from 'viem'
+import { waitForTransactionReceipt } from 'viem/actions'
 import { Account, Actions } from 'viem/tempo'
 import { beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api } from '#/api.ts'
@@ -551,9 +552,9 @@ describe('/tip @account', () => {
         .select('tip_batch.transaction_hash')
         .where('tip.memo', '=', 'fee token')
         .executeTakeFirstOrThrow()
-      const receipt = await client.request({
-        method: 'eth_getTransactionReceipt',
-        params: [batch.transaction_hash as `0x${string}`],
+      // The receipt posts once the network accepts the transaction, which can be before it lands.
+      const receipt = await waitForTransactionReceipt(client, {
+        hash: batch.transaction_hash as `0x${string}`,
       })
 
       expect(Address.checksum((receipt as unknown as { feeToken: string }).feeToken)).toBe(
