@@ -41,11 +41,11 @@ overrides:
   launch-editor: 2.14.2
   nanoid@<3.3.18: 3.3.18
   nanoid@>=4.0.0 <5.1.16: 5.1.16
-  semver@>=6.0.0 <6.3.2: 6.3.2
-  semver@>=7.0.0 <7.8.6: 7.8.6
   postcss: 8.5.23
   protobufjs: 7.6.6
   qs: 6.16.2
+  semver@>=6.0.0 <6.3.2: 6.3.2
+  semver@>=7.0.0 <7.8.6: 7.8.6
   shell-quote: 1.11.0
   sharp: 0.35.5
   tar: 8.1.3
