@@ -70,7 +70,7 @@ jobs:
       # this runner's IP address, and STS revokes it when the job ends.
       - name: Fetch a Cloudflare token
         id: cloudflare
-        uses: tempoxyz/gh-actions/actions/cloudflare-sts@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/cloudflare-sts@6e56e8ec3434b5603fdcd374f4461f510ed75fd2 # 2026-12-24T01-23-59Z-6e56e8ec
         with:
           account: prd
           policy: preview-sweep
