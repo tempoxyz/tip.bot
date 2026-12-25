@@ -2,6 +2,7 @@ import serverEntry from '@tanstack/react-start/server-entry'
 import { DurableObject } from 'cloudflare:workers'
 import { api } from '#/api.ts'
 import * as Chat from '#/chat.ts'
+import { sweepClaimableAccounts } from '#/crons/claim.ts'
 import { closeExpired } from '#/crons/close.ts'
 import { checkTipBatches } from '#/crons/tips.ts'
 import { rpc } from '#/lib/rpc.ts'
@@ -55,7 +56,11 @@ export default {
     const crons = {
       // Each task runs to the end even when the other fails.
       '* * * * *': (env: Env, ctx: ExecutionContext) =>
-        Promise.allSettled([checkTipBatches(env, ctx), closeExpired(env, ctx)]).then((results) => {
+        Promise.allSettled([
+          checkTipBatches(env, ctx),
+          closeExpired(env, ctx),
+          sweepClaimableAccounts(env, ctx),
+        ]).then((results) => {
           for (const result of results)
             if (result.status === 'rejected') console.error('Cron task failed:', result.reason)
         }),
