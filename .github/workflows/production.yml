@@ -25,11 +25,11 @@ jobs:
       id-token: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/secure-runner@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
 
       - name: Mint organization membership token
         id: member_token
-        uses: tempoxyz/gh-actions/actions/github-sts@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/github-sts@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
         with:
           policy: workflow-member
 
@@ -63,7 +63,7 @@ jobs:
       slack_app_id: ${{ steps.slack_app_id.outputs.value }}
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/secure-runner@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
 
       - name: Read the Slack app ID
         id: slack_app_id
@@ -89,7 +89,7 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-    uses: tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+    uses: tempoxyz/gh-actions/.github/workflows/cloudflare-deploy-broker-build.yml@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
     with:
       build-command: SLACK_APP_ID=${{ needs.settings.outputs.slack_app_id }} pnpm build:broker
       wrangler-config: dist/server/wrangler.json
@@ -107,14 +107,14 @@ jobs:
       id-token: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/secure-runner@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
 
       # The broker applies pending D1 migrations to DB, then uploads and
       # promotes the version, and stops before promotion if a migration fails.
       # The Worker keeps its secrets; change them in the broker dashboard
       # (https://cf.tehq.net/, Workers tab).
       - name: Migrate D1 and deploy through the broker
-        uses: tempoxyz/gh-actions/actions/cloudflare-deploy-broker@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/cloudflare-deploy-broker@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
         with:
           deployment-id: tipbot
           artifact-id: ${{ needs.build.outputs.artifact-id }}
@@ -141,7 +141,7 @@ jobs:
       id-token: write
     steps:
       - name: Secure runner
-        uses: tempoxyz/gh-actions/actions/secure-runner@ae362fbb5b5ff1100269c86935b781a09845144e # 2026-12-01T02-58-01Z-ae362fbb
+        uses: tempoxyz/gh-actions/actions/secure-runner@950044104088d130ec45d773d3fab41f9f0240b5 # 2026-12-24T10-00-34Z-95004410
 
       - name: Checkout
         uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
