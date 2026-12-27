@@ -4,6 +4,7 @@
 // so each needs the same additions.
 declare namespace Cloudflare {
   interface Env {
+    CLAIMABLE_ACCOUNTS?: string | undefined
     FEE_PAYER_PRIVATE_KEY_MAINNET: `0x${string}`
     FEE_PAYER_PRIVATE_KEY_TESTNET: `0x${string}`
     RPC_CREDENTIALS?: string | undefined
@@ -13,6 +14,7 @@ declare namespace Cloudflare {
 }
 
 interface Env {
+  CLAIMABLE_ACCOUNTS?: string | undefined
   FEE_PAYER_PRIVATE_KEY_MAINNET: `0x${string}`
   FEE_PAYER_PRIVATE_KEY_TESTNET: `0x${string}`
   RPC_CREDENTIALS?: string | undefined
